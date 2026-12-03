@@ -1,0 +1,316 @@
+package com.lagradost.cloudstream4
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.lagradost.cloudstream4.compose.WhiteButton
+import com.lagradost.cloudstream4.theme.CloudStreamPrimaryColor
+import com.lagradost.cloudstream4.theme.CloudStreamThemeMode
+import com.mihon.common.preference.PreferenceData
+import com.mihon.presentation.settings.widget.SwitchPreferenceWidget
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
+
+@Composable
+internal fun <T> PreferenceData<T>.collectPreferenceState(): T {
+    val flow = remember(this) { changes() }
+    val value by flow.collectAsState(initial = get())
+    return value
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DesktopSettingsScreen(
+    appSettings: AppSettings,
+    onOpenDonateDialog: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val selectedThemeName = appSettings.ui.theme.collectPreferenceState()
+    val selectedColorName = appSettings.ui.primaryColor.collectPreferenceState()
+    val autoUpdatePlugins = appSettings.plugins.autoUpdate.collectPreferenceState()
+    val searchSuggestions = appSettings.ui.searchSuggestions.collectPreferenceState()
+    val bottomTitle = appSettings.ui.bottomTitle.collectPreferenceState()
+    val showAppUpdates = appSettings.updates.showAppUpdates.collectPreferenceState()
+    var selectedDoh by remember { mutableStateOf(DesktopNetworkConfig.currentProvider()) }
+    var customDownloaderPath by remember { mutableStateOf(DesktopDownloadLauncher.getCustomPath()) }
+    var downloaderSavedMsg by remember { mutableStateOf<String?>(null) }
+
+    val settingsPath = remember { FilePreferenceStore.defaultSettingsFile().absolutePath }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        SettingsSectionCard(title = "Appearance & Theme") {
+            Text(
+                text = "Theme Mode",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CloudStreamThemeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = selectedThemeName == mode.name,
+                        onClick = { appSettings.ui.theme.set(mode.name) },
+                        label = { Text(mode.displayLabel()) },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "Accent Color",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CloudStreamPrimaryColor.entries
+                    .filter { it != CloudStreamPrimaryColor.DYNAMIC && it != CloudStreamPrimaryColor.DYNAMIC_TWO }
+                    .forEach { colorOption ->
+                        val isSelected = selectedColorName.equals(colorOption.name, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(colorOption.color)
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.border(3.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
+                                    } else {
+                                        Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                                    }
+                                )
+                                .clickable { appSettings.ui.primaryColor.set(colorOption.name) },
+                        )
+                    }
+            }
+        }
+
+        SettingsSectionCard(title = "Behavior & Preferences") {
+            SwitchPreferenceWidget(
+                title = "Auto-update Extensions",
+                subtitle = "Automatically check repository extensions for updates",
+                checked = autoUpdatePlugins,
+                onCheckedChanged = { appSettings.plugins.autoUpdate.set(it) },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SwitchPreferenceWidget(
+                title = "Search Suggestions",
+                subtitle = "Show search suggestions while typing",
+                checked = searchSuggestions,
+                onCheckedChanged = { appSettings.ui.searchSuggestions.set(it) },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SwitchPreferenceWidget(
+                title = "Show Titles Below Posters",
+                subtitle = "Display media titles under poster cards in grids",
+                checked = bottomTitle,
+                onCheckedChanged = { appSettings.ui.bottomTitle.set(it) },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SwitchPreferenceWidget(
+                title = "Check App Updates",
+                subtitle = "Notify when a new MicaReel release is available",
+                checked = showAppUpdates,
+                onCheckedChanged = { appSettings.updates.showAppUpdates.set(it) },
+            )
+        }
+
+        SettingsSectionCard(title = "Network & DNS-over-HTTPS (DoH)") {
+            Text(
+                text = "Encrypted DNS for ISP-blocked streaming domains",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DesktopDohProvider.entries.forEach { provider ->
+                    FilterChip(
+                        selected = selectedDoh == provider,
+                        onClick = {
+                            selectedDoh = provider
+                            DesktopNetworkConfig.setProvider(provider)
+                        },
+                        label = { Text(provider.label) },
+                    )
+                }
+            }
+        }
+
+        SettingsSectionCard(title = "External Download Manager (IDM / FDM / Custom)") {
+            val detected = remember(customDownloaderPath) {
+                DesktopDownloadLauncher.detectAvailableDownloaders()
+            }
+            Text(
+                text = "Detected: " + detected.joinToString(", ") { it.type.displayName },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = customDownloaderPath,
+                onValueChange = {
+                    customDownloaderPath = it
+                    downloaderSavedMsg = null
+                },
+                label = { Text("Custom Downloader .exe Path (Optional)") },
+                placeholder = { Text("C:\\Program Files\\...\\downloader.exe") },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WhiteButton(text = "Save Downloader Path") {
+                    DesktopDownloadLauncher.setCustomPath(customDownloaderPath)
+                    downloaderSavedMsg = if (customDownloaderPath.isBlank()) {
+                        "Cleared custom downloader path"
+                    } else {
+                        "Saved custom downloader path"
+                    }
+                }
+                downloaderSavedMsg?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
+        SettingsSectionCard(title = "Support & Donate") {
+            DonationSettingsContent(onOpenDonateDialog = onOpenDonateDialog)
+        }
+
+        SettingsSectionCard(title = "Windows Storage") {
+            Text(
+                text = "Settings File Location",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = settingsPath,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                WhiteButton(text = "Copy Path") {
+                    runCatching {
+                        Toolkit.getDefaultToolkit().systemClipboard.setContents(
+                            StringSelection(settingsPath),
+                            null,
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        appSettings.ui.theme.set(CloudStreamThemeMode.Dark.name)
+                        appSettings.ui.primaryColor.set(CloudStreamPrimaryColor.NORMAL.name)
+                        appSettings.plugins.autoUpdate.set(true)
+                        appSettings.ui.searchSuggestions.set(true)
+                        appSettings.ui.bottomTitle.set(true)
+                        appSettings.updates.showAppUpdates.set(true)
+                    }
+                ) {
+                    Text("Reset Defaults")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(14.dp))
+            content()
+        }
+    }
+}
+
+internal fun resolveThemeMode(name: String): CloudStreamThemeMode =
+    CloudStreamThemeMode.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        ?: CloudStreamThemeMode.Dark
+
+internal fun resolvePrimaryColor(name: String): CloudStreamPrimaryColor =
+    CloudStreamPrimaryColor.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        ?: CloudStreamPrimaryColor.NORMAL
+
+private fun CloudStreamThemeMode.displayLabel(): String = when (this) {
+    CloudStreamThemeMode.FollowSystem -> "System"
+    CloudStreamThemeMode.AmoledLight -> "AMOLED Light"
+    CloudStreamThemeMode.SilentBlue -> "Silent Blue"
+    else -> name
+}
