@@ -1,0 +1,177 @@
+package com.lagradost.cloudstream4
+
+import com.lagradost.cloudstream3.Score
+import com.lagradost.cloudstream3.SearchQuality
+import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.TvType
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+
+@Serializable
+data class SavedBookmark(
+    val url: String,
+    val name: String,
+    val posterUrl: String? = null,
+    val apiName: String = "",
+    val typeName: String? = null,
+    val sourceId: String,
+    val sourceName: String,
+    val addedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class WatchHistoryEntry(
+    val url: String,
+    val name: String,
+    val posterUrl: String? = null,
+    val apiName: String = "",
+    val typeName: String? = null,
+    val sourceId: String,
+    val sourceName: String,
+    val episodeTitle: String? = null,
+    val episodeIndex: Int = -1,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val watchedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class DesktopLibraryState(
+    val bookmarks: List<SavedBookmark> = emptyList(),
+    val history: List<WatchHistoryEntry> = emptyList(),
+)
+
+data class DesktopSearchResult(
+    override val name: String,
+    override val url: String,
+    override val apiName: String,
+    override var type: TvType?,
+    override var posterUrl: String?,
+    override var posterHeaders: Map<String, String>? = null,
+    override var id: Int? = null,
+    override var quality: SearchQuality? = null,
+    override var score: Score? = null,
+) : SearchResponse
+
+fun SavedBookmark.toSearchResponse(): SearchResponse = DesktopSearchResult(
+    name = name,
+    url = url,
+    apiName = apiName,
+    type = typeName?.let { raw -> TvType.entries.firstOrNull { it.name == raw } },
+    posterUrl = posterUrl,
+)
+
+fun WatchHistoryEntry.toSearchResponse(): SearchResponse = DesktopSearchResult(
+    name = name,
+    url = url,
+    apiName = apiName,
+    type = typeName?.let { raw -> TvType.entries.firstOrNull { it.name == raw } },
+    posterUrl = posterUrl,
+)
+
+/**
+ * Persistent Windows store for Bookmarks and Watch History in `%APPDATA%\CloudStream\library.json`.
+ */
+class DesktopLibraryStore(
+    private val file: File = File(DesktopRepositoryManager.defaultDataDir(), "library.json"),
+) {
+    private val lock = Any()
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = true
+    }
+
+    private val _state = MutableStateFlow(loadFromDisk())
+    val state: StateFlow<DesktopLibraryState> = _state.asStateFlow()
+
+    private fun loadFromDisk(): DesktopLibraryState = synchronized(lock) {
+        if (!file.exists()) return DesktopLibraryState()
+        return runCatching {
+            json.decodeFromString<DesktopLibraryState>(file.readText(Charsets.UTF_8))
+        }.getOrElse { DesktopLibraryState() }
+    }
+
+    private fun saveToDisk(newState: DesktopLibraryState) {
+        synchronized(lock) {
+            _state.value = newState
+            runCatching {
+                file.parentFile?.mkdirs()
+                file.writeText(json.encodeToString(newState), Charsets.UTF_8)
+            }
+        }
+    }
+
+    fun isBookmarked(url: String): Boolean = _state.value.bookmarks.any { it.url == url }
+
+    fun toggleBookmark(item: SearchResponse, source: DesktopSource) {
+        val current = _state.value
+        val exists = current.bookmarks.any { it.url == item.url }
+        val updated = if (exists) {
+            current.bookmarks.filterNot { it.url == item.url }
+        } else {
+            listOf(
+                SavedBookmark(
+                    url = item.url,
+                    name = item.name,
+                    posterUrl = item.posterUrl,
+                    apiName = item.apiName,
+                    typeName = item.type?.name,
+                    sourceId = source.id,
+                    sourceName = source.displayName,
+                )
+            ) + current.bookmarks
+        }
+        saveToDisk(current.copy(bookmarks = updated))
+    }
+
+    fun removeBookmark(url: String) {
+        val current = _state.value
+        saveToDisk(current.copy(bookmarks = current.bookmarks.filterNot { it.url == url }))
+    }
+
+    fun recordHistory(
+        item: SearchResponse,
+        source: DesktopSource,
+        episodeTitle: String?,
+        episodeIndex: Int,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        val current = _state.value
+        val entry = WatchHistoryEntry(
+            url = item.url,
+            name = item.name,
+            posterUrl = item.posterUrl,
+            apiName = item.apiName,
+            typeName = item.type?.name,
+            sourceId = source.id,
+            sourceName = source.displayName,
+            episodeTitle = episodeTitle,
+            episodeIndex = episodeIndex,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            watchedAt = System.currentTimeMillis(),
+        )
+        val updated = (listOf(entry) + current.history.filterNot { it.url == item.url }).take(100)
+        saveToDisk(current.copy(history = updated))
+    }
+
+    fun getSavedPositionMs(url: String, episodeIndex: Int): Long {
+        val entry = _state.value.history.firstOrNull { it.url == url } ?: return 0L
+        return if (entry.episodeIndex == episodeIndex) entry.positionMs else 0L
+    }
+
+    fun removeHistory(url: String) {
+        val current = _state.value
+        saveToDisk(current.copy(history = current.history.filterNot { it.url == url }))
+    }
+
+    fun clearHistory() {
+        val current = _state.value
+        saveToDisk(current.copy(history = emptyList()))
+    }
+}
