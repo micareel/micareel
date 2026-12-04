@@ -62,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -84,6 +86,7 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream4.compose.WhiteButton
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -206,25 +209,40 @@ fun DesktopHomeScreen(
                     LazyColumn(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         if (libraryState.history.isNotEmpty()) {
                             item(key = "continue_watching_row") {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text(
-                                        text = "Continue Watching",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                    )
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        items(libraryState.history.take(12), key = { "cw_${it.url}" }) { entry ->
-                                            MediaPosterCard(
-                                                item = entry.toSearchResponse(),
-                                                onClick = { onOpenDetails(entry.toSearchResponse(), entry.sourceId) },
-                                                modifier = Modifier.width(156.dp),
-                                                subtitleOverride = entry.episodeTitle ?: entry.sourceName,
-                                            )
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            text = "Continue Watching",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            items(libraryState.history.take(12), key = { "cw_${it.url}" }) { entry ->
+                                                val progress = if (entry.durationMs > 0L) {
+                                                    (entry.positionMs.toFloat() / entry.durationMs.toFloat()).coerceIn(0.02f, 1f)
+                                                } else {
+                                                    null
+                                                }
+                                                MediaPosterCard(
+                                                    item = entry.toSearchResponse(),
+                                                    onClick = { onOpenDetails(entry.toSearchResponse(), entry.sourceId) },
+                                                    modifier = Modifier.width(156.dp),
+                                                    subtitleOverride = entry.episodeTitle ?: entry.sourceName,
+                                                    progressFraction = progress,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -232,31 +250,40 @@ fun DesktopHomeScreen(
                         }
 
                         items(rows, key = { it.name }) { section ->
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    text = section.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    items(section.list, key = { "${section.name}_${it.url}" }) { item ->
-                                        MediaPosterCard(
-                                            item = item,
-                                            onClick = { onOpenDetails(item, selectedSource.id) },
-                                            modifier = Modifier.width(156.dp),
-                                        )
-                                    }
-                                    item(key = "${section.name}_load_more") {
-                                        OutlinedButton(
-                                            onClick = { loadMore(selectedSource) },
-                                            enabled = !loadingMore,
-                                            shape = RoundedCornerShape(10.dp),
-                                        ) {
-                                            Text(if (loadingMore) "..." else "+ More →")
+                                    Text(
+                                        text = section.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        items(section.list, key = { "${section.name}_${it.url}" }) { item ->
+                                            MediaPosterCard(
+                                                item = item,
+                                                onClick = { onOpenDetails(item, selectedSource.id) },
+                                                modifier = Modifier.width(156.dp),
+                                            )
+                                        }
+                                        item(key = "${section.name}_load_more") {
+                                            OutlinedButton(
+                                                onClick = { loadMore(selectedSource) },
+                                                enabled = !loadingMore,
+                                                shape = RoundedCornerShape(10.dp),
+                                            ) {
+                                                Text(if (loadingMore) "..." else "+ More →")
+                                            }
                                         }
                                     }
                                 }
@@ -306,35 +333,79 @@ fun DesktopSearchScreen(
     var searchAllSources by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<TaggedSearchResult>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var remainingSources by remember { mutableStateOf(0) }
     var hasSearched by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf(SearchTypeFilter.All) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var skipNextClear by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val searchFocusRequester = remember { FocusRequester() }
+    val recentSearchesPref = remember {
+        FilePreferenceStore().getString("desktop_recent_searches", "")
+    }
+    var recentSearches by remember {
+        mutableStateOf(
+            recentSearchesPref.get()
+                .split("|")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() },
+        )
+    }
 
-    fun executeSearch() {
-        val trimmed = query.trim()
+    LaunchedEffect(Unit) {
+        runCatching { searchFocusRequester.requestFocus() }
+    }
+
+    fun recordRecentSearch(term: String) {
+        val updated = (listOf(term) + recentSearches.filterNot { it.equals(term, ignoreCase = true) }).take(8)
+        recentSearches = updated
+        recentSearchesPref.set(updated.joinToString("|"))
+    }
+
+    fun executeSearch(overrideQuery: String? = null) {
+        val trimmed = (overrideQuery ?: query).trim()
         if (trimmed.isEmpty()) return
+        if (overrideQuery != null) query = trimmed
         if (!searchAllSources && selectedSource == null) return
-        scope.launch {
+        recordRecentSearch(trimmed)
+        searchJob?.cancel()
+        searchJob = scope.launch {
             loading = true
             hasSearched = true
             error = null
-            runCatching {
-                if (searchAllSources) {
-                    repository.searchAllSources(availableSources, trimmed)
-                } else {
-                    val active = selectedSource!!
+            results = emptyList()
+            if (searchAllSources) {
+                remainingSources = availableSources.size
+                runCatching {
+                    repository.searchAllSourcesStreaming(availableSources, trimmed)
+                        .collect { (src, items) ->
+                            if (items.isNotEmpty()) {
+                                val tagged = items.map { TaggedSearchResult(it, src) }
+                                results = results + tagged
+                            }
+                            remainingSources = (remainingSources - 1).coerceAtLeast(0)
+                        }
+                }.onFailure { err ->
+                    if (results.isEmpty()) error = err.message ?: "Search failed"
+                }
+                remainingSources = 0
+            } else {
+                val active = selectedSource!!
+                runCatching {
                     repository.search(active, trimmed).map { TaggedSearchResult(it, active) }
                 }
+                    .onSuccess { results = it }
+                    .onFailure { error = it.message ?: "Search failed" }
             }
-                .onSuccess { results = it }
-                .onFailure { error = it.message ?: "Search failed" }
             loading = false
         }
     }
 
     LaunchedEffect(selectedSource?.id, searchAllSources) {
-        if (!searchAllSources) {
+        if (skipNextClear) {
+            skipNextClear = false
+        } else if (!searchAllSources) {
             results = emptyList()
             hasSearched = false
             error = null
@@ -390,8 +461,16 @@ fun DesktopSearchScreen(
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                TextButton(onClick = { query = "" }) {
+                                    Text("✕")
+                                }
+                            }
+                        },
                         modifier = Modifier
                             .weight(1f)
+                            .focusRequester(searchFocusRequester)
                             .onPreviewKeyEvent { event ->
                                 if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
                                     executeSearch()
@@ -403,6 +482,38 @@ fun DesktopSearchScreen(
                     )
                     WhiteButton(text = if (loading) "Searching..." else "Search") {
                         if (!loading) executeSearch()
+                    }
+                }
+
+                if (recentSearches.isNotEmpty() && !hasSearched) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        item(key = "recent_label") {
+                            Text(
+                                text = "Recent:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        items(recentSearches, key = { "recent_$it" }) { term ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { executeSearch(term) },
+                                label = { Text(term) },
+                            )
+                        }
+                        item(key = "clear_recent") {
+                            TextButton(
+                                onClick = {
+                                    recentSearches = emptyList()
+                                    recentSearchesPref.set("")
+                                },
+                            ) {
+                                Text("Clear")
+                            }
+                        }
                     }
                 }
 
@@ -422,13 +533,22 @@ fun DesktopSearchScreen(
                             label = { Text(option.label) },
                         )
                     }
+                    if (loading && searchAllSources && remainingSources > 0) {
+                        Spacer(Modifier.width(4.dp))
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "Searching $remainingSources more...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 when {
-                    loading -> CenteredLoader(
+                    loading && results.isEmpty() -> CenteredLoader(
                         if (searchAllSources) "Searching all sources..." else "Searching ${selectedSource?.displayName.orEmpty()}..."
                     )
-                    error != null -> CenteredError(message = error ?: "Search error", onRetry = ::executeSearch)
+                    error != null && results.isEmpty() -> CenteredError(message = error ?: "Search error", onRetry = ::executeSearch)
                     !hasSearched -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
@@ -445,6 +565,80 @@ fun DesktopSearchScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                    }
+                    searchAllSources -> {
+                        val groupedBySource = remember(filteredResults) {
+                            filteredResults.groupBy { it.source }
+                        }
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            items(groupedBySource.entries.toList(), key = { it.key.id }) { (source, itemsList) ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Text(
+                                                    text = source.displayName,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                                ) {
+                                                    Text(
+                                                        text = "${itemsList.size} found",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                    )
+                                                }
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    skipNextClear = true
+                                                    onSelectSource(source)
+                                                    searchAllSources = false
+                                                    results = itemsList
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(30.dp),
+                                            ) {
+                                                Text("View all →", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            items(itemsList, key = { "${source.id}_${it.item.url}" }) { tagged ->
+                                                MediaPosterCard(
+                                                    item = tagged.item,
+                                                    onClick = { onOpenDetails(tagged.item, source.id) },
+                                                    modifier = Modifier.width(152.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     else -> {
@@ -1443,6 +1637,7 @@ fun MediaPosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     subtitleOverride: String? = null,
+    progressFraction: Float? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -1472,15 +1667,32 @@ fun MediaPosterCard(
         ),
     ) {
         Column {
-            AsyncImage(
-                model = item.posterUrl,
-                contentDescription = item.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            )
+            Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
+                AsyncImage(
+                    model = item.posterUrl,
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                )
+                if (progressFraction != null && progressFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
+                                .height(4.dp)
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                }
+            }
             Column(
                 modifier = Modifier.padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),

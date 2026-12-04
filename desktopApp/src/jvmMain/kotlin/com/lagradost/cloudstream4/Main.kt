@@ -27,11 +27,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -58,11 +61,21 @@ import androidx.compose.ui.window.rememberWindowState
 import com.lagradost.cloudstream3.InternalAPI
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream4.compose.LocalFocusOutlineDefault
+import com.lagradost.cloudstream4.compose.WhiteButton
 import com.lagradost.cloudstream4.theme.CloudStreamTheme
 import com.lagradost.cloudstream4.theme.CloudStreamThemeMode
+import com.lagradost.cloudstream4.viewmodels.AddRepositoryDialog
 import com.lagradost.cloudstream4.viewmodels.ExtensionsAction
 import com.lagradost.cloudstream4.viewmodels.ExtensionsViewModel2
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
+import coil3.request.crossfade
 import kotlinx.coroutines.delay
+import okio.Path.Companion.toOkioPath
+import java.io.File
+import kotlin.system.exitProcess
 
 enum class DesktopTab(
     val label: String,
@@ -76,18 +89,45 @@ enum class DesktopTab(
     Settings("Settings", "⚙", "Ctrl+5"),
 }
 
-fun main() = application {
+fun main(args: Array<String>) {
+    val startupRepoArg = args.firstOrNull { it.startsWith("cloudstreamrepo://", ignoreCase = true) }
+    if (!SingleInstanceGuard.tryAcquireOrForward(startupRepoArg)) {
+        exitProcess(0)
+    }
+    application {
+        SingletonImageLoader.setSafe { context ->
+            val cacheDir = File(DesktopRepositoryManager.defaultDataDir(), "ImageCache").apply { mkdirs() }
+            ImageLoader.Builder(context)
+                .memoryCache {
+                    MemoryCache.Builder()
+                        .maxSizePercent(context, 0.20)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(cacheDir.toOkioPath())
+                        .maxSizeBytes(80L * 1024L * 1024L)
+                        .build()
+                }
+                .crossfade(true)
+                .build()
+        }
+        val initialRepoArg = remember { startupRepoArg }
     val windowState = rememberWindowState(width = 1280.dp, height = 800.dp)
-    var activeTab by remember { mutableStateOf(DesktopTab.Home) }
+    var activeTab by remember {
+        mutableStateOf(if (initialRepoArg != null) DesktopTab.Extensions else DesktopTab.Home)
+    }
     var sidebarExpanded by remember { mutableStateOf(true) }
     var selectedMedia by remember { mutableStateOf<SearchResponse?>(null) }
     var activePlayerRequest by remember { mutableStateOf<InbuiltPlayerRequest?>(null) }
+    var isPlayerAlwaysOnTop by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
     var isMinimizing by remember { mutableStateOf(false) }
 
     LaunchedEffect(isClosing) {
         if (isClosing) {
             delay(185)
+            SingleInstanceGuard.release()
             exitApplication()
         }
     }
@@ -121,9 +161,6 @@ fun main() = application {
             }
         },
     ) {
-        LaunchedEffect(window) {
-            enableWindows11DwmAnimations(window)
-        }
         val appSettings = rememberAppSettings()
         val mediaRepository = remember { DesktopMediaRepository() }
         val libraryStore = remember { DesktopLibraryStore() }
@@ -134,9 +171,33 @@ fun main() = application {
                 manager = DesktopRepositoryManager(),
             )
         }
+        LaunchedEffect(window, extensionsViewModel) {
+            enableWindows11DwmAnimations(window)
+            SingleInstanceGuard.listenForMessages { msg ->
+                windowState.isMinimized = false
+                window.toFront()
+                window.requestFocus()
+                if (msg.startsWith("cloudstreamrepo://", ignoreCase = true)) {
+                    activeTab = DesktopTab.Extensions
+                    selectedMedia = null
+                    extensionsViewModel.onAction(
+                        ExtensionsAction.SetRepositoryDialog(AddRepositoryDialog(url = msg)),
+                    )
+                }
+            }
+        }
+        var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
         LaunchedEffect(extensionsViewModel) {
             DesktopNetworkConfig.applyDoh()
             extensionsViewModel.onAction(ExtensionsAction.Init)
+            if (initialRepoArg != null) {
+                extensionsViewModel.onAction(
+                    ExtensionsAction.SetRepositoryDialog(AddRepositoryDialog(url = initialRepoArg)),
+                )
+            }
+            if (appSettings.updates.showAppUpdates.get()) {
+                availableUpdate = DesktopUpdateChecker.checkForUpdateIfDue().getOrNull()
+            }
         }
         val extensionsState by extensionsViewModel.state.collectAsState()
         val downloadedPlugins = remember(extensionsState.plugins) {
@@ -215,6 +276,9 @@ fun main() = application {
                         },
                 ) {
                 val playerReq = activePlayerRequest
+                LaunchedEffect(playerReq, isPlayerAlwaysOnTop) {
+                    window.isAlwaysOnTop = playerReq != null && isPlayerAlwaysOnTop
+                }
                 if (playerReq != null) {
                     val isFullscreen = windowState.placement == WindowPlacement.Fullscreen
                     DesktopInbuiltPlayerScreen(
@@ -222,6 +286,8 @@ fun main() = application {
                         repository = mediaRepository,
                         libraryStore = libraryStore,
                         isFullscreen = isFullscreen,
+                        isAlwaysOnTop = isPlayerAlwaysOnTop,
+                        onToggleAlwaysOnTop = { isPlayerAlwaysOnTop = !isPlayerAlwaysOnTop },
                         onToggleFullscreen = {
                             windowState.placement = if (isFullscreen) {
                                 WindowPlacement.Floating
@@ -233,6 +299,7 @@ fun main() = application {
                             if (isFullscreen) {
                                 windowState.placement = WindowPlacement.Floating
                             }
+                            isPlayerAlwaysOnTop = false
                             activePlayerRequest = null
                         },
                     )
@@ -351,6 +418,48 @@ fun main() = application {
                     }
                 }
                 }
+                availableUpdate?.let { update ->
+                    AlertDialog(
+                        onDismissRequest = { availableUpdate = null },
+                        title = { Text("Update Available: v${update.latestVersion}") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "A new version of MicaReel is ready (current: v${update.currentVersion}).",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                if (update.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        text = update.releaseNotes.take(260),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            WhiteButton(text = "Download Update") {
+                                DesktopUpdateChecker.openUpdateUrl(update.downloadUrl)
+                                availableUpdate = null
+                            }
+                        },
+                        dismissButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        DesktopUpdateChecker.openUpdateUrl(update.releasePageUrl)
+                                        availableUpdate = null
+                                    },
+                                ) {
+                                    Text("Release Notes")
+                                }
+                                TextButton(onClick = { availableUpdate = null }) {
+                                    Text("Later")
+                                }
+                            }
+                        },
+                    )
+                }
                 if (showDonateDialog) {
                     DonateDialog(
                         onDismiss = {
@@ -370,6 +479,7 @@ fun main() = application {
                 }
             }
         }
+    }
     }
 }
 

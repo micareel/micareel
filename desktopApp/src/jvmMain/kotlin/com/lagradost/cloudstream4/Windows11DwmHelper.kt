@@ -27,7 +27,9 @@ private const val DWMWA_TRANSITIONS_FORCEDISABLED = 3
 private const val DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 private const val DWMWA_WINDOW_CORNER_PREFERENCE = 33
 private const val DWMWA_BORDER_COLOR = 34
+private const val DWMWA_SYSTEMBACKDROP_TYPE = 38
 private const val DWMWCP_ROUND = 2
+private const val DWMSBT_MAINWINDOW = 2
 
 /**
  * Enables native Windows 11 DWM rounded corners, drop shadow, and
@@ -72,6 +74,13 @@ fun enableWindows11DwmAnimations(window: Window) {
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             IntByReference(1),
+            4,
+        )
+        // Windows 11 22H2+ Mica backdrop hint (safely ignored on older builds)
+        DwmApi.INSTANCE.DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            IntByReference(DWMSBT_MAINWINDOW),
             4,
         )
     }

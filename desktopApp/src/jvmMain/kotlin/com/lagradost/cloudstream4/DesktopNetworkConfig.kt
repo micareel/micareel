@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.insecureApp
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
+import java.io.IOException
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
@@ -40,8 +41,22 @@ object DesktopNetworkConfig {
         val baseBuilder = OkHttpClient.Builder()
             .followRedirects(true)
             .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                var lastEx: IOException? = null
+                for (attempt in 1..2) {
+                    try {
+                        return@addInterceptor chain.proceed(request)
+                    } catch (e: IOException) {
+                        lastEx = e
+                        if (attempt == 2) throw e
+                    }
+                }
+                throw lastEx ?: IOException("Request failed")
+            }
 
         val client = if (provider.url != null) {
             val bootstrap = provider.bootstrapIps.mapNotNull { ip ->

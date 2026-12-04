@@ -12,9 +12,18 @@ import com.lagradost.cloudstream4.viewmodels.Plugin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.EOFException
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.SSLException
 
 /**
  * Represents a selectable multimedia website/provider on Windows 11.
@@ -144,7 +153,9 @@ class DesktopMediaRepository {
                         data = pageData.data,
                         horizontalImages = pageData.horizontalImages,
                     )
-                    val items = api.getMainPage(page, request)?.items.orEmpty()
+                    val items = retryTransientNetwork {
+                        api.getMainPage(page, request)?.items.orEmpty()
+                    }
                     collected.addAll(items.filter { it.list.isNotEmpty() })
                 } catch (t: IllegalArgumentException) {
                     if (!pageData.data.startsWith("http") && api.mainUrl.startsWith("http")) {
@@ -192,6 +203,22 @@ class DesktopMediaRepository {
         collected
     }
 
+    fun searchAllSourcesStreaming(
+        sources: List<DesktopSource>,
+        query: String,
+    ): Flow<Pair<DesktopSource, List<SearchResponse>>> = channelFlow {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@channelFlow
+        for (src in sources) {
+            launch(Dispatchers.IO) {
+                val items = withTimeoutOrNull(8_000L) {
+                    runCatching { search(src, trimmed) }.getOrElse { emptyList() }
+                } ?: emptyList()
+                send(src to items)
+            }
+        }
+    }
+
     suspend fun searchAllSources(
         sources: List<DesktopSource>,
         query: String,
@@ -212,7 +239,7 @@ class DesktopMediaRepository {
         var lastError: Throwable? = null
         for (api in providers) {
             try {
-                val result = api.load(url)
+                val result = retryTransientNetwork { api.load(url) }
                 if (result != null) return@withContext result
             } catch (t: Throwable) {
                 lastError = t
@@ -235,12 +262,14 @@ class DesktopMediaRepository {
 
         for (api in providers) {
             try {
-                api.loadLinks(
-                    data = data,
-                    isCasting = false,
-                    subtitleCallback = { sub -> subtitles.add(sub) },
-                    callback = { link -> links.add(link) },
-                )
+                retryTransientNetwork {
+                    api.loadLinks(
+                        data = data,
+                        isCasting = false,
+                        subtitleCallback = { sub -> subtitles.add(sub) },
+                        callback = { link -> links.add(link) },
+                    )
+                }
                 if (links.isNotEmpty()) break
             } catch (t: Throwable) {
                 lastError = t
@@ -257,5 +286,42 @@ class DesktopMediaRepository {
         val uniqueSubs = subtitles.distinctBy { it.url }
 
         ExtractedMediaLinks(links = sortedLinks, subtitles = uniqueSubs)
+    }
+
+    private suspend fun <T> retryTransientNetwork(
+        maxAttempts: Int = 3,
+        block: suspend () -> T,
+    ): T {
+        var lastError: Throwable? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                return block()
+            } catch (t: Throwable) {
+                lastError = t
+                if (!isTransientNetworkError(t) || attempt == maxAttempts) {
+                    throw t
+                }
+                delay(350L * attempt)
+            }
+        }
+        throw lastError ?: IllegalStateException("Network request failed")
+    }
+
+    private fun isTransientNetworkError(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is SocketException || cur is SSLException || cur is EOFException || cur is SocketTimeoutException) {
+                return true
+            }
+            val msg = cur.message.orEmpty()
+            if (msg.contains("Connection reset", ignoreCase = true) ||
+                msg.contains("Broken pipe", ignoreCase = true) ||
+                msg.contains("unexpected end of stream", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
     }
 }

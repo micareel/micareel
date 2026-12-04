@@ -1,17 +1,19 @@
-name: Release MicaReel
+name: Build & Release Windows Installer
 
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-windows:
+  build-windows-exe:
     runs-on: windows-latest
+    environment: mica
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,24 +22,48 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Ensure Inno Setup is installed
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+
+      - name: Build Windows distributable & one-click installer
         shell: pwsh
         run: |
-          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup -y --no-progress
-          }
+          ./gradlew :desktopApp:createDistributable --no-daemon
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc ".\scripts\MicaReelSetup.iss"
 
-      - name: Build MicaReel Installer EXE
-        shell: pwsh
-        run: .\scripts\build_oneclick_exe.ps1
+      - name: Upload installer artifact
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: MicaReel-Windows-Installer
+          path: desktopApp/build/compose/binaries/main/MicaReel-Setup-*.exe
 
-      - name: Create GitHub Release
+      - name: Sign installer with SignPath.io
+        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-installer
+
+      - name: Attach signed installer to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORG_ID != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          files: signed-installer/MicaReel-Setup-*.exe
+
+      - name: Attach unsigned installer to GitHub Release (fallback before SignPath setup)
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORG_ID == ''
         uses: softprops/action-gh-release@v2
         with:
           files: desktopApp/build/compose/binaries/main/MicaReel-Setup-*.exe
-          generate_release_notes: true

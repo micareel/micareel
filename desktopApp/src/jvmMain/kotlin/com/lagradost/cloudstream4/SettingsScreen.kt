@@ -32,7 +32,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +72,10 @@ fun DesktopSettingsScreen(
     var selectedDoh by remember { mutableStateOf(DesktopNetworkConfig.currentProvider()) }
     var customDownloaderPath by remember { mutableStateOf(DesktopDownloadLauncher.getCustomPath()) }
     var downloaderSavedMsg by remember { mutableStateOf<String?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateStatusMsg by remember { mutableStateOf<String?>(null) }
+    var foundUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    val scope = rememberCoroutineScope()
 
     val settingsPath = remember { FilePreferenceStore.defaultSettingsFile().absolutePath }
 
@@ -157,10 +163,54 @@ fun DesktopSettingsScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             SwitchPreferenceWidget(
                 title = "Check App Updates",
-                subtitle = "Notify when a new MicaReel release is available",
+                subtitle = "Notify when a new MicaReel release is available (Current: v${DesktopUpdateChecker.CURRENT_VERSION})",
                 checked = showAppUpdates,
                 onCheckedChanged = { appSettings.updates.showAppUpdates.set(it) },
             )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    enabled = !checkingUpdate,
+                    onClick = {
+                        scope.launch {
+                            checkingUpdate = true
+                            updateStatusMsg = "Checking GitHub Releases..."
+                            DesktopUpdateChecker.checkForUpdate()
+                                .onSuccess { info ->
+                                    foundUpdate = info
+                                    updateStatusMsg = if (info != null) {
+                                        "Update v${info.latestVersion} available!"
+                                    } else {
+                                        "You are on the latest version (v${DesktopUpdateChecker.CURRENT_VERSION})"
+                                    }
+                                }
+                                .onFailure { err ->
+                                    updateStatusMsg = "Update check failed: ${err.message ?: "Network error"}"
+                                }
+                            checkingUpdate = false
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(if (checkingUpdate) "Checking..." else "Check for Updates")
+                }
+                foundUpdate?.let { info ->
+                    WhiteButton(text = "Download v${info.latestVersion}") {
+                        DesktopUpdateChecker.openUpdateUrl(info.downloadUrl)
+                    }
+                }
+            }
+            updateStatusMsg?.let { msg ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
 
         SettingsSectionCard(title = "Network & DNS-over-HTTPS (DoH)") {

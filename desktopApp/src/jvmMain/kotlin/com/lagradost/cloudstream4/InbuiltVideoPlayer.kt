@@ -8,6 +8,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,13 +26,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -81,6 +86,8 @@ import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
 import uk.co.caprica.vlcj.player.base.TrackDescription
 import java.awt.AWTEvent
 import java.awt.Canvas
+import java.awt.FileDialog
+import java.awt.Frame
 import java.awt.MouseInfo
 import java.awt.Point
 import java.awt.Toolkit
@@ -158,6 +165,8 @@ fun DesktopInbuiltPlayerScreen(
     onToggleFullscreen: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    isAlwaysOnTop: Boolean = false,
+    onToggleAlwaysOnTop: () -> Unit = {},
 ) {
     var currentTitle by remember(request) { mutableStateOf(request.title) }
     var currentLinks by remember(request) { mutableStateOf(request.links) }
@@ -179,6 +188,8 @@ fun DesktopInbuiltPlayerScreen(
     val volumePref = remember { prefs.getInt("desktop_player_volume", 100) }
     val speedPref = remember { prefs.getFloat("desktop_player_speed", 1.0f) }
     val aspectPref = remember { prefs.getString("desktop_player_aspect", PlayerAspectMode.Default.name) }
+    val preferredSubLangPref = remember { prefs.getString("desktop_preferred_subtitle_lang", "Auto") }
+    var preferredSubLang by remember { mutableStateOf(preferredSubLangPref.get()) }
 
     var volume by remember { mutableIntStateOf(volumePref.get().coerceIn(0, 100)) }
     var isMuted by remember { mutableStateOf(false) }
@@ -194,6 +205,15 @@ fun DesktopInbuiltPlayerScreen(
     var activeDialog by remember { mutableStateOf(PlayerDialogType.None) }
     var triedUrls by remember(request) { mutableStateOf(setOf(request.initialLink.url)) }
     var fallbackNotice by remember { mutableStateOf<String?>(null) }
+    var osdMessage by remember { mutableStateOf<String?>(null) }
+    var nextEpisodeCountdown by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(osdMessage) {
+        if (osdMessage != null) {
+            delay(1400)
+            osdMessage = null
+        }
+    }
 
     fun bumpActivity() {
         lastActivityTick = System.currentTimeMillis()
@@ -250,6 +270,18 @@ fun DesktopInbuiltPlayerScreen(
     val scope = rememberCoroutineScope()
     val playerFocusRequester = remember { FocusRequester() }
     val vlcReady = remember { VlcNativeLoader.ensureLoaded() }
+    val factory = remember(vlcReady) {
+        if (vlcReady) {
+            runCatching {
+                MediaPlayerFactory("--quiet", "--no-video-title-show", "--network-caching=1500")
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+    val mediaPlayer = remember(factory) {
+        factory?.mediaPlayers()?.newEmbeddedMediaPlayer()
+    }
     var canvasReady by remember { mutableStateOf(false) }
     val videoCanvas = remember {
         object : Canvas() {
@@ -265,7 +297,22 @@ fun DesktopInbuiltPlayerScreen(
                     override fun mousePressed(e: MouseEvent?) {
                         bumpActivity()
                     }
+                    override fun mouseClicked(e: MouseEvent) {
+                        if (e.clickCount == 2 && e.button == MouseEvent.BUTTON1) {
+                            onToggleFullscreen()
+                        }
+                    }
                 })
+                addMouseWheelListener { e ->
+                    bumpActivity()
+                    val delta = if (e.wheelRotation < 0) 5 else -5
+                    val nextVol = (volume + delta).coerceIn(0, 100)
+                    volume = nextVol
+                    isMuted = nextVol == 0
+                    volumePref.set(nextVol)
+                    mediaPlayer?.audio()?.setVolume(nextVol)
+                    osdMessage = if (isMuted) "Muted" else "Volume: $nextVol%"
+                }
             }
             override fun addNotify() {
                 super.addNotify()
@@ -276,18 +323,6 @@ fun DesktopInbuiltPlayerScreen(
                 super.removeNotify()
             }
         }
-    }
-    val factory = remember(vlcReady) {
-        if (vlcReady) {
-            runCatching {
-                MediaPlayerFactory("--quiet", "--no-video-title-show", "--network-caching=1500")
-            }.getOrNull()
-        } else {
-            null
-        }
-    }
-    val mediaPlayer = remember(factory) {
-        factory?.mediaPlayers()?.newEmbeddedMediaPlayer()
     }
 
     fun switchToEpisode(index: Int) {
@@ -328,6 +363,21 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
+    LaunchedEffect(nextEpisodeCountdown) {
+        val count = nextEpisodeCountdown ?: return@LaunchedEffect
+        if (count <= 0) {
+            nextEpisodeCountdown = null
+            if (currentEpIndex in 0 until request.episodes.lastIndex) {
+                switchToEpisode(currentEpIndex + 1)
+            }
+        } else {
+            delay(1000)
+            if (nextEpisodeCountdown == count) {
+                nextEpisodeCountdown = count - 1
+            }
+        }
+    }
+
     // Manage mediaPlayer & factory lifecycle for the lifetime of the player screen only
     DisposableEffect(mediaPlayer) {
         if (mediaPlayer == null || factory == null) {
@@ -347,8 +397,22 @@ fun DesktopInbuiltPlayerScreen(
                     runCatching {
                         audioTracks = mp.audio().trackDescriptions()
                         selectedAudioTrackId = mp.audio().track()
-                        subtitleTracks = mp.subpictures().trackDescriptions()
-                        selectedSubtitleTrackId = mp.subpictures().track()
+                        val subs = mp.subpictures().trackDescriptions()
+                        subtitleTracks = subs
+                        var currentSubTrack = mp.subpictures().track()
+                        if (preferredSubLang.equals("Off", ignoreCase = true)) {
+                            mp.subpictures().setTrack(-1)
+                            currentSubTrack = -1
+                        } else if (!preferredSubLang.equals("Auto", ignoreCase = true)) {
+                            val match = subs.firstOrNull {
+                                it.id() >= 0 && (it.description() ?: "").contains(preferredSubLang, ignoreCase = true)
+                            }
+                            if (match != null) {
+                                mp.subpictures().setTrack(match.id())
+                                currentSubTrack = match.id()
+                            }
+                        }
+                        selectedSubtitleTrackId = currentSubTrack
                     }
                 }
             }
@@ -359,6 +423,13 @@ fun DesktopInbuiltPlayerScreen(
 
             override fun stopped(mp: MediaPlayer) {
                 isPlaying = false
+            }
+
+            override fun finished(mp: MediaPlayer) {
+                isPlaying = false
+                if (currentEpIndex in 0 until request.episodes.lastIndex) {
+                    nextEpisodeCountdown = 5
+                }
             }
 
             override fun buffering(mp: MediaPlayer, newCache: Float) {
@@ -521,19 +592,25 @@ fun DesktopInbuiltPlayerScreen(
             AwtKeyEvent.VK_SPACE, AwtKeyEvent.VK_K -> { togglePlayPause(); true }
             AwtKeyEvent.VK_LEFT, AwtKeyEvent.VK_J -> { seekBy(-10_000L); true }
             AwtKeyEvent.VK_RIGHT, AwtKeyEvent.VK_L -> { seekBy(10_000L); true }
-            AwtKeyEvent.VK_UP -> { adjustVolume(5); true }
-            AwtKeyEvent.VK_DOWN -> { adjustVolume(-5); true }
+            AwtKeyEvent.VK_UP -> { adjustVolume(5); osdMessage = "Volume: $volume%"; true }
+            AwtKeyEvent.VK_DOWN -> { adjustVolume(-5); osdMessage = "Volume: $volume%"; true }
             AwtKeyEvent.VK_M -> {
                 isMuted = !isMuted
                 mediaPlayer?.audio()?.setVolume(if (isMuted) 0 else volume)
+                osdMessage = if (isMuted) "Muted" else "Volume: $volume%"
                 true
             }
             AwtKeyEvent.VK_F -> { onToggleFullscreen(); true }
+            AwtKeyEvent.VK_T -> {
+                onToggleAlwaysOnTop()
+                osdMessage = if (!isAlwaysOnTop) "Always on Top: ON" else "Always on Top: OFF"
+                true
+            }
             AwtKeyEvent.VK_P -> { if (hasPrevious) switchToEpisode(currentEpIndex - 1); true }
             AwtKeyEvent.VK_N -> { if (hasNext) switchToEpisode(currentEpIndex + 1); true }
-            AwtKeyEvent.VK_OPEN_BRACKET -> { adjustSpeed(-0.25f); true }
-            AwtKeyEvent.VK_CLOSE_BRACKET -> { adjustSpeed(0.25f); true }
-            AwtKeyEvent.VK_A -> { cycleAspectRatio(); true }
+            AwtKeyEvent.VK_OPEN_BRACKET -> { adjustSpeed(-0.25f); osdMessage = "Speed: ${playbackRate}x"; true }
+            AwtKeyEvent.VK_CLOSE_BRACKET -> { adjustSpeed(0.25f); osdMessage = "Speed: ${playbackRate}x"; true }
+            AwtKeyEvent.VK_A -> { cycleAspectRatio(); osdMessage = "Aspect: ${aspectMode.label}"; true }
             AwtKeyEvent.VK_S -> { activeDialog = PlayerDialogType.Sources; true }
             AwtKeyEvent.VK_E -> { if (request.episodes.isNotEmpty()) activeDialog = PlayerDialogType.Episodes; true }
             AwtKeyEvent.VK_C -> { activeDialog = PlayerDialogType.Tracks; true }
@@ -634,7 +711,14 @@ fun DesktopInbuiltPlayerScreen(
                     )
                     PlayerPillButton(
                         label = aspectMode.label,
-                        onClick = { cycleAspectRatio() },
+                        onClick = { cycleAspectRatio(); osdMessage = "Aspect: ${aspectMode.label}" },
+                    )
+                    PlayerPillButton(
+                        label = if (isAlwaysOnTop) "Pinned" else "Pin",
+                        onClick = {
+                            onToggleAlwaysOnTop()
+                            osdMessage = if (!isAlwaysOnTop) "Always on Top: ON" else "Always on Top: OFF"
+                        },
                     )
                     PlayerPillButton(
                         label = "?",
@@ -670,8 +754,77 @@ fun DesktopInbuiltPlayerScreen(
                         style = MaterialTheme.typography.bodyLarge,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        WhiteButton(text = "Switch Source") { activeDialog = PlayerDialogType.Sources }
+                        if (!vlcReady) {
+                            WhiteButton(text = "Download VLC") {
+                                DesktopUpdateChecker.openUpdateUrl("https://www.videolan.org/vlc/")
+                            }
+                        } else {
+                            WhiteButton(text = "Switch Source") { activeDialog = PlayerDialogType.Sources }
+                        }
                         OutlinedButton(onClick = onBack) { Text("Back", color = Color.White) }
+                    }
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = osdMessage != null,
+                enter = fadeIn(tween(120)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 18.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xCC12141A),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                ) {
+                    Text(
+                        text = osdMessage.orEmpty(),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
+            nextEpisodeCountdown?.let { seconds ->
+                val nextEp = request.episodes.getOrNull(currentEpIndex + 1)
+                if (nextEp != null) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xEE181A22),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Next Episode in ${seconds}s",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = nextEp.name ?: "Episode ${nextEp.episode ?: (currentEpIndex + 2)}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                WhiteButton(text = "Play Now") {
+                                    nextEpisodeCountdown = null
+                                    switchToEpisode(currentEpIndex + 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { nextEpisodeCountdown = null },
+                                    shape = RoundedCornerShape(8.dp),
+                                ) {
+                                    Text("Cancel", color = Color.White)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -914,12 +1067,45 @@ fun DesktopInbuiltPlayerScreen(
 
     // In-player Audio & Subtitles Dialog
     if (activeDialog == PlayerDialogType.Tracks) {
+        val defaultSubQuery = remember(currentTitle, request.seriesName) {
+            buildSubtitleSearchQuery(request.seriesName, currentTitle)
+        }
+        var subQuery by remember(defaultSubQuery) { mutableStateOf(defaultSubQuery) }
+        var searchingOnlineSubs by remember { mutableStateOf(false) }
+        var onlineSubResults by remember { mutableStateOf<List<OnlineSubtitleResult>>(emptyList()) }
+        var onlineSubStatus by remember { mutableStateOf<String?>(null) }
+        var downloadingSubUrl by remember { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(defaultSubQuery) {
+            if (defaultSubQuery.isNotBlank() && onlineSubResults.isEmpty()) {
+                searchingOnlineSubs = true
+                onlineSubStatus = "Searching subtitles for \"$defaultSubQuery\"..."
+                DesktopSubtitleDownloader.searchOnline(defaultSubQuery)
+                    .onSuccess { list ->
+                        onlineSubResults = list
+                        onlineSubStatus = if (list.isEmpty()) {
+                            "No online .srt found for \"$defaultSubQuery\". Try editing title or Browser."
+                        } else {
+                            "Found ${list.size} subtitle files — click Apply"
+                        }
+                    }
+                    .onFailure { err ->
+                        onlineSubStatus = "Search failed (${err.message ?: "Network error"}). Try Browser."
+                    }
+                searchingOnlineSubs = false
+            }
+        }
+
         PlayerModalWindow(
             title = "Audio & Subtitles",
+            heightDp = 540,
             onDismiss = { activeDialog = PlayerDialogType.None },
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Audio Track", style = MaterialTheme.typography.labelLarge)
@@ -940,36 +1126,186 @@ fun DesktopInbuiltPlayerScreen(
                     }
                 }
 
+                Text("Preferred Subtitle Language", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Auto", "English", "Hindi", "Off").forEach { langOpt ->
+                        FilterChip(
+                            selected = preferredSubLang.equals(langOpt, ignoreCase = true),
+                            onClick = {
+                                preferredSubLang = langOpt
+                                preferredSubLangPref.set(langOpt)
+                            },
+                            label = { Text(langOpt) },
+                        )
+                    }
+                }
+
                 Text("Embedded Subtitles", style = MaterialTheme.typography.labelLarge)
-                if (subtitleTracks.isEmpty()) {
-                    Text("No embedded subtitle tracks", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        subtitleTracks.forEach { track ->
-                            FilterChip(
-                                selected = selectedSubtitleTrackId == track.id(),
-                                onClick = {
-                                    selectedSubtitleTrackId = track.id()
-                                    mediaPlayer?.subpictures()?.setTrack(track.id())
-                                },
-                                label = { Text(track.description() ?: "Sub ${track.id()}") },
-                            )
-                        }
+                if (subtitleTracks.isEmpty() && currentSubtitles.isEmpty()) {
+                    Text("No subtitle tracks loaded", style = MaterialTheme.typography.bodySmall)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = selectedSubtitleTrackId == -1 && activeSubtitle == null,
+                        onClick = {
+                            selectedSubtitleTrackId = -1
+                            activeSubtitle = null
+                            mediaPlayer?.subpictures()?.setTrack(-1)
+                        },
+                        label = { Text("Off") },
+                    )
+                    subtitleTracks.forEach { track ->
+                        FilterChip(
+                            selected = selectedSubtitleTrackId == track.id(),
+                            onClick = {
+                                selectedSubtitleTrackId = track.id()
+                                mediaPlayer?.subpictures()?.setTrack(track.id())
+                            },
+                            label = { Text(track.description() ?: "Sub ${track.id()}") },
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val file = pickLocalSubtitleFile()
+                            if (file != null) {
+                                val localSub = SubtitleFile(lang = file.name, url = file.absolutePath)
+                                if (currentSubtitles.none { it.url == localSub.url }) {
+                                    currentSubtitles = currentSubtitles + localSub
+                                }
+                                activeSubtitle = localSub
+                                mediaPlayer?.subpictures()?.setSubTitleFile(file)
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text("+ Load .srt / .vtt")
                     }
                 }
 
                 if (currentSubtitles.isNotEmpty()) {
-                    Text("External Subtitles", style = MaterialTheme.typography.labelLarge)
+                    Text("External / Local Subtitles", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         currentSubtitles.forEach { sub ->
                             FilterChip(
                                 selected = activeSubtitle?.url == sub.url,
                                 onClick = {
                                     activeSubtitle = sub
-                                    mediaPlayer?.subpictures()?.setSubTitleUri(sub.url)
+                                    val localFile = File(sub.url)
+                                    if (localFile.isFile) {
+                                        mediaPlayer?.subpictures()?.setSubTitleFile(localFile)
+                                    } else {
+                                        mediaPlayer?.subpictures()?.setSubTitleUri(sub.url)
+                                    }
                                 },
                                 label = { Text(sub.lang) },
                             )
+                        }
+                    }
+                }
+
+                Text("Download Subtitles from Internet (.srt)", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = subQuery,
+                        onValueChange = { subQuery = it },
+                        placeholder = { Text("Movie or series title...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    WhiteButton(text = if (searchingOnlineSubs) "Searching..." else "Search") {
+                        if (!searchingOnlineSubs && subQuery.isNotBlank()) {
+                            scope.launch {
+                                searchingOnlineSubs = true
+                                onlineSubStatus = "Searching OpenSubtitles..."
+                                DesktopSubtitleDownloader.searchOnline(subQuery)
+                                    .onSuccess { list ->
+                                        onlineSubResults = list
+                                        onlineSubStatus = if (list.isEmpty()) {
+                                            "No subtitles found. Try a shorter title or Browse OpenSubtitles."
+                                        } else {
+                                            "Found ${list.size} subtitles"
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        onlineSubStatus = "Search failed (${err.message ?: "Network error"}). Try Browser."
+                                    }
+                                searchingOnlineSubs = false
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            DesktopUpdateChecker.openUpdateUrl(
+                                DesktopSubtitleDownloader.browserSearchUrl(subQuery),
+                            )
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text("Browser")
+                    }
+                }
+                onlineSubStatus?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                onlineSubResults.forEach { item ->
+                    val isDownloading = downloadingSubUrl == item.downloadUrl
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.fileName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${item.language} • ${item.format.uppercase()} • ${item.downloads} downloads",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            WhiteButton(text = if (isDownloading) "Applying..." else "Apply") {
+                                if (!isDownloading) {
+                                    scope.launch {
+                                        downloadingSubUrl = item.downloadUrl
+                                        DesktopSubtitleDownloader.downloadSubtitle(item)
+                                            .onSuccess { srtFile ->
+                                                val subFile = SubtitleFile(
+                                                    lang = "${item.language} (${srtFile.name})",
+                                                    url = srtFile.absolutePath,
+                                                )
+                                                if (currentSubtitles.none { it.url == subFile.url }) {
+                                                    currentSubtitles = currentSubtitles + subFile
+                                                }
+                                                activeSubtitle = subFile
+                                                mediaPlayer?.subpictures()?.setSubTitleFile(srtFile)
+                                                onlineSubStatus = "Applied: ${srtFile.name}"
+                                            }
+                                            .onFailure { err ->
+                                                onlineSubStatus = "Download failed: ${err.message}"
+                                            }
+                                        downloadingSubUrl = null
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1071,32 +1407,80 @@ private fun PlayerModalWindow(
     DialogWindow(
         onCloseRequest = onDismiss,
         title = title,
-        state = rememberDialogState(width = 520.dp, height = heightDp.dp),
+        undecorated = true,
+        state = rememberDialogState(width = 560.dp, height = heightDp.dp),
         resizable = false,
     ) {
+        LaunchedEffect(window) {
+            enableWindows11DwmAnimations(window)
+        }
+        val shape = RoundedCornerShape(10.dp)
         Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background,
-            contentColor = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(shape)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), shape),
+            shape = shape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                content()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+            Column(modifier = Modifier.fillMaxSize()) {
+                WindowDraggableArea(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 ) {
-                    TextButton(onClick = onDismiss) { Text("Close") }
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(start = 16.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        TextButton(onClick = onDismiss) {
+                            Text("✕", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    content()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(8.dp)) {
+                            Text("Close")
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+private fun buildSubtitleSearchQuery(seriesName: String?, title: String): String {
+    val cleanTitle = title
+        .replace("•", " ")
+        .replace("—", " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    val cleanSeries = seriesName?.trim().orEmpty()
+    if (cleanSeries.isBlank()) return cleanTitle
+    return if (cleanTitle.contains(cleanSeries, ignoreCase = true)) {
+        cleanTitle
+    } else {
+        "$cleanSeries $cleanTitle".trim()
     }
 }
 
@@ -1144,6 +1528,20 @@ private fun PlayerCircleButton(
         }
     }
 }
+
+private fun pickLocalSubtitleFile(): File? = runCatching {
+    val dialog = FileDialog(null as Frame?, "Select Subtitle (.srt, .vtt, .ass)", FileDialog.LOAD).apply {
+        setFilenameFilter { _, name ->
+            val lower = name.lowercase()
+            lower.endsWith(".srt") || lower.endsWith(".vtt") || lower.endsWith(".ass") ||
+                lower.endsWith(".ssa") || lower.endsWith(".sub")
+        }
+        isVisible = true
+    }
+    val dir = dialog.directory ?: return null
+    val fileName = dialog.file ?: return null
+    File(dir, fileName).takeIf { it.exists() && it.isFile }
+}.getOrNull()
 
 private fun formatMillis(ms: Long): String {
     if (ms <= 0L) return "00:00"

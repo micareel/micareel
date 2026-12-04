@@ -80,3 +80,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build_oneclick_exe.ps1
 If you enjoy using **MicaReel**, consider supporting development:
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/bughimer)
+
+---
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Maintainers & Authors:** [micareel](https://github.com/micareel)
+- **Build & Signing:** Official Windows releases are built automatically via GitHub Actions and submitted to SignPath.io without manual intervention.
