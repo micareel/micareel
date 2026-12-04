@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.1)"
+        description: "Optional version (leave blank to auto-increment latest release)"
         required: false
-        default: "1.0.0"
+        default: ""
 
 permissions:
   contents: write
@@ -23,20 +23,41 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Resolve and apply release version
+      - name: Resolve or auto-increment release version
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $raw = if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.version }}" -ne "") {
-            "${{ inputs.version }}"
+          $manual = "${{ inputs.version }}".Trim()
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref }}".StartsWith("refs/tags/v")) {
+            $ver = "${{ github.ref_name }}".TrimStart('v', 'V')
+          } elseif ($manual -ne "") {
+            $ver = $manual.TrimStart('v', 'V')
           } else {
-            "${{ github.ref_name }}"
-          }
-          $ver = $raw.TrimStart('v', 'V')
-          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
             $ver = "1.0.0"
+            try {
+              $headers = @{
+                Authorization = "Bearer $env:GH_TOKEN"
+                Accept = "application/vnd.github+json"
+              }
+              $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases/latest" -Headers $headers
+              $tag = ($latest.tag_name -replace '^[vV]', '').Trim()
+              if ($tag -match '^(\d+)\.(\d+)\.(\d+)$') {
+                $nextPatch = [int]$Matches[3] + 1
+                $ver = "$($Matches[1]).$($Matches[2]).$nextPatch"
+              }
+            } catch {
+              $ver = "1.0.1"
+            }
           }
-          Write-Host "Using MicaReel version: $ver"
+
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
+            $ver = "1.0.1"
+          }
+          $releaseTag = "v$ver"
+          Write-Host "Using MicaReel version: $ver (tag: $releaseTag)"
           echo "APP_VERSION=$ver" >> $env:GITHUB_ENV
+          echo "RELEASE_TAG=$releaseTag" >> $env:GITHUB_ENV
 
           (Get-Content ".\desktopApp\build.gradle.kts" -Raw) `
             -replace 'packageVersion\s*=\s*"[^"]+"', "packageVersion = `"$ver`"" |
@@ -66,7 +87,14 @@ jobs:
         shell: pwsh
         run: |
           ./gradlew :desktopApp:createDistributable --no-daemon
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          $iscc = Get-Command "iscc.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $iscc = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after installing Inno Setup" }
           & $iscc ".\scripts\MicaReelSetup.iss"
 
       - name: Upload installer artifact
@@ -88,14 +116,20 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: signed-installer
 
-      - name: Attach signed installer to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORG_ID != ''
+      - name: Create GitHub Release with signed installer
+        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: MicaReel ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
           files: signed-installer/MicaReel-Setup-*.exe
 
-      - name: Attach unsigned installer to GitHub Release (fallback before SignPath setup)
-        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORG_ID == ''
+      - name: Create GitHub Release with unsigned installer (fallback)
+        if: ${{ vars.SIGNPATH_ORG_ID == '' }}
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: MicaReel ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
           files: desktopApp/build/compose/binaries/main/MicaReel-Setup-*.exe
