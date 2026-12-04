@@ -328,6 +328,7 @@ fun DesktopInbuiltPlayerScreen(
     fun switchToEpisode(index: Int) {
         val ep = request.episodes.getOrNull(index) ?: return
         val src = request.source ?: return
+        nextEpisodeCountdown = null
         activeDialog = PlayerDialogType.None
         isBuffering = true
         playerError = null
@@ -574,6 +575,18 @@ fun DesktopInbuiltPlayerScreen(
         mediaPlayer?.video()?.setAspectRatio(aspectMode.vlcRatio)
     }
 
+    fun takeSnapshot() {
+        val mp = mediaPlayer ?: return
+        val outDir = File(System.getProperty("user.home"), "Pictures/MicaReel").apply { mkdirs() }
+        val outFile = File(outDir, "MicaReel_${System.currentTimeMillis()}.png")
+        val saved = runCatching { mp.snapshots().save(outFile) }.getOrDefault(false)
+        osdMessage = if (saved) {
+            "Snapshot saved: ${outFile.name}"
+        } else {
+            "Snapshot unavailable"
+        }
+    }
+
     fun handleKeyCode(keyCode: Int): Boolean {
         bumpActivity()
         if (keyCode == AwtKeyEvent.VK_X) {
@@ -611,6 +624,7 @@ fun DesktopInbuiltPlayerScreen(
             AwtKeyEvent.VK_OPEN_BRACKET -> { adjustSpeed(-0.25f); osdMessage = "Speed: ${playbackRate}x"; true }
             AwtKeyEvent.VK_CLOSE_BRACKET -> { adjustSpeed(0.25f); osdMessage = "Speed: ${playbackRate}x"; true }
             AwtKeyEvent.VK_A -> { cycleAspectRatio(); osdMessage = "Aspect: ${aspectMode.label}"; true }
+            AwtKeyEvent.VK_F12 -> { takeSnapshot(); true }
             AwtKeyEvent.VK_S -> { activeDialog = PlayerDialogType.Sources; true }
             AwtKeyEvent.VK_E -> { if (request.episodes.isNotEmpty()) activeDialog = PlayerDialogType.Episodes; true }
             AwtKeyEvent.VK_C -> { activeDialog = PlayerDialogType.Tracks; true }
@@ -719,6 +733,10 @@ fun DesktopInbuiltPlayerScreen(
                             onToggleAlwaysOnTop()
                             osdMessage = if (!isAlwaysOnTop) "Always on Top: ON" else "Always on Top: OFF"
                         },
+                    )
+                    PlayerPillButton(
+                        label = "📷",
+                        onClick = { takeSnapshot() },
                     )
                     PlayerPillButton(
                         label = "?",

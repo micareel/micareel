@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -42,6 +43,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +56,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.application
@@ -73,6 +76,7 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.request.crossfade
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import okio.Path.Companion.toOkioPath
 import java.io.File
 import kotlin.system.exitProcess
@@ -123,6 +127,21 @@ fun main(args: Array<String>) {
     var isPlayerAlwaysOnTop by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
     var isMinimizing by remember { mutableStateOf(false) }
+
+    Tray(
+        icon = rememberMicaReelAppIcon(),
+        tooltip = "MicaReel",
+        onAction = { windowState.isMinimized = false },
+        menu = {
+            Item("Open MicaReel") {
+                windowState.isMinimized = false
+            }
+            Separator()
+            Item("Exit") {
+                isClosing = true
+            }
+        },
+    )
 
     LaunchedEffect(isClosing) {
         if (isClosing) {
@@ -419,11 +438,16 @@ fun main(args: Array<String>) {
                 }
                 }
                 availableUpdate?.let { update ->
+                    val updateScope = rememberCoroutineScope()
+                    var updating by remember(update) { mutableStateOf(false) }
+                    var updateProgress by remember(update) { mutableStateOf<Float?>(null) }
+                    var updateError by remember(update) { mutableStateOf<String?>(null) }
+
                     AlertDialog(
-                        onDismissRequest = { availableUpdate = null },
+                        onDismissRequest = { if (!updating) availableUpdate = null },
                         title = { Text("Update Available: v${update.latestVersion}") },
                         text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
                                     text = "A new version of MicaReel is ready (current: v${update.currentVersion}).",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -435,17 +459,61 @@ fun main(args: Array<String>) {
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
+                                if (updating) {
+                                    val p = updateProgress
+                                    if (p != null) {
+                                        LinearProgressIndicator(
+                                            progress = { p },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                    Text(
+                                        text = "Downloading installer...",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                updateError?.let { err ->
+                                    Text(
+                                        text = err,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             }
                         },
                         confirmButton = {
-                            WhiteButton(text = "Download Update") {
-                                DesktopUpdateChecker.openUpdateUrl(update.downloadUrl)
-                                availableUpdate = null
+                            WhiteButton(text = if (updating) "Downloading..." else "Install Update") {
+                                if (!updating) {
+                                    if (update.downloadUrl.endsWith(".exe", ignoreCase = true)) {
+                                        updateScope.launch {
+                                            updating = true
+                                            updateError = null
+                                            DesktopUpdateChecker.downloadAndLaunchInstaller(
+                                                url = update.downloadUrl,
+                                                onProgress = { updateProgress = it },
+                                            ).onSuccess {
+                                                SingleInstanceGuard.release()
+                                                exitApplication()
+                                            }.onFailure { err ->
+                                                updating = false
+                                                updateError = "Download failed: ${err.message}. Opening browser..."
+                                                DesktopUpdateChecker.openUpdateUrl(update.downloadUrl)
+                                            }
+                                        }
+                                    } else {
+                                        DesktopUpdateChecker.openUpdateUrl(update.downloadUrl)
+                                        availableUpdate = null
+                                    }
+                                }
                             }
                         },
                         dismissButton = {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(
+                                    enabled = !updating,
                                     onClick = {
                                         DesktopUpdateChecker.openUpdateUrl(update.releasePageUrl)
                                         availableUpdate = null
@@ -453,7 +521,10 @@ fun main(args: Array<String>) {
                                 ) {
                                     Text("Release Notes")
                                 }
-                                TextButton(onClick = { availableUpdate = null }) {
+                                TextButton(
+                                    enabled = !updating,
+                                    onClick = { availableUpdate = null },
+                                ) {
                                     Text("Later")
                                 }
                             }

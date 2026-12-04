@@ -39,6 +39,7 @@ import java.net.URI
  */
 object DonationConfig {
     const val BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/bughimer"
+    const val DISCORD_URL = "https://discord.gg/eZ4xN6TCF"
 }
 
 /**
@@ -152,6 +153,18 @@ fun DonateDialog(
                     }
                     OutlinedButton(
                         onClick = {
+                            statusMessage = if (openDonationUrl(DonationConfig.DISCORD_URL)) {
+                                "Opened Discord server in browser"
+                            } else {
+                                "Could not open browser"
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Discord (Issues & Help)")
+                    }
+                    OutlinedButton(
+                        onClick = {
                             statusMessage = if (copyDonationText(DonationConfig.BUY_ME_A_COFFEE_URL)) {
                                 "Buy Me a Coffee link copied to clipboard"
                             } else {
@@ -218,6 +231,18 @@ fun DonationSettingsContent(
             } else {
                 "Could not open browser"
             }
+        }
+        OutlinedButton(
+            onClick = {
+                feedback = if (openDonationUrl(DonationConfig.DISCORD_URL)) {
+                    "Opened Discord server"
+                } else {
+                    "Could not open browser"
+                }
+            },
+            shape = RoundedCornerShape(10.dp),
+        ) {
+            Text("💬 Discord (Issues & Help)")
         }
         OutlinedButton(
             onClick = {

@@ -89,7 +89,8 @@ object DesktopSubtitleDownloader {
 
             app.baseClient.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val bytes = resp.body?.bytes() ?: error("Empty subtitle response")
+                val bytes = resp.body.bytes()
+                if (bytes.isEmpty()) error("Empty subtitle response")
                 val isGzip = result.downloadUrl.endsWith(".gz", ignoreCase = true) ||
                     (bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte())
 

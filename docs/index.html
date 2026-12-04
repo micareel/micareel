@@ -545,6 +545,7 @@
         <a href="#extensions">Extensions</a>
         <a href="#shortcuts">Shortcuts</a>
         <a href="#download">Download</a>
+        <a href="https://discord.gg/eZ4xN6TCF" target="_blank" rel="noopener">Discord</a>
         <a href="https://github.com/micareel/micareel" target="_blank" rel="noopener">GitHub</a>
       </nav>
       <a class="btn btn-coffee" href="https://buymeacoffee.com/bughimer" target="_blank" rel="noopener">
@@ -589,10 +590,10 @@
           <div class="win-body">
             <aside class="win-sidebar">
               <div>
-                <div class="nav-item active">🏠 Home</div>
-                <div class="nav-item">🔍 Search</div>
-                <div class="nav-item">🧩 Extensions</div>
-                <div class="nav-item">📚 Library</div>
+                <div class="nav-item active" data-preview="home" style="cursor:pointer;">🏠 Home</div>
+                <div class="nav-item" data-preview="search" style="cursor:pointer;">🔍 Search</div>
+                <div class="nav-item" data-preview="extensions" style="cursor:pointer;">🧩 Extensions</div>
+                <div class="nav-item" data-preview="library" style="cursor:pointer;">📚 Library</div>
               </div>
               <div>
                 <div class="nav-item">♥ Donate</div>
@@ -601,14 +602,14 @@
             </aside>
             <div class="win-canvas">
               <div class="canvas-header">
-                <h3>Continue Watching &amp; Home</h3>
+                <h3 id="preview-heading">Continue Watching &amp; Home</h3>
                 <div class="chip-row">
                   <span class="chip active">Inbuilt VLCJ</span>
                   <span class="chip">DoH Ready</span>
                   <span class="chip">IDM / FDM</span>
                 </div>
               </div>
-              <div class="poster-grid">
+              <div id="preview-grid" class="poster-grid">
                 <div class="poster-card">
                   <div class="poster-thumb">1080p • Resume</div>
                   <div class="poster-title">Featured Series</div>
@@ -790,8 +791,20 @@
       </div>
     </section>
 
-    <section>
+    <section id="community">
       <div class="container">
+        <div class="card" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:20px; margin-bottom:24px;">
+          <div style="max-width: 640px;">
+            <h3>Community, Issues &amp; Suggestions</h3>
+            <p style="margin-top:6px;">
+              Found a bug, need help with extensions, or have a feature idea? Join the official MicaReel Discord server for support, updates, and feedback.
+            </p>
+          </div>
+          <a class="btn" style="background:#5865F2; color:#ffffff; border-color:transparent;" href="https://discord.gg/eZ4xN6TCF" target="_blank" rel="noopener">
+            💬 Join Discord Server →
+          </a>
+        </div>
+
         <div class="support-banner">
           <div>
             <h2>Support MicaReel Development</h2>
@@ -809,6 +822,8 @@
     <div class="container" style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px;">
       <span>© <span id="year"></span> MicaReel • Windows 11 Desktop</span>
       <span>
+        <a href="https://discord.gg/eZ4xN6TCF" target="_blank" rel="noopener">Discord</a>
+        &nbsp;·&nbsp;
         <a href="https://github.com/micareel/micareel" target="_blank" rel="noopener">GitHub</a>
         &nbsp;·&nbsp;
         <a href="https://buymeacoffee.com/bughimer" target="_blank" rel="noopener">Buy Me a Coffee</a>
@@ -830,6 +845,63 @@
       });
     }, { threshold: 0.12 });
     targets.forEach((el) => observer.observe(el));
+
+    const previewData = {
+      home: {
+        title: "Continue Watching & Home",
+        cards: [
+          ["1080p • Resume", "Featured Series"],
+          ["HLS Proxy", "Latest Releases"],
+          ["All Sources", "Trending Movies"],
+          ["Bookmarks", "Saved Library"],
+        ],
+      },
+      search: {
+        title: "Streaming All-Sources Search",
+        cards: [
+          ["0.4s • Grouped", "Source 1 Results"],
+          ["Auto-Focus", "Source 2 Results"],
+          ["Recent Chips", "Movies & Series"],
+          ["View All →", "Instant Posters"],
+        ],
+      },
+      extensions: {
+        title: "Extensions & Repositories",
+        cards: [
+          ["+ Add Repo", "Paste URL / Code"],
+          ["+ Local .cs3", "One-Click Install"],
+          ["EN / HI Filter", "Language Filter"],
+          ["Auto-Cleanup", "DexCache Safe"],
+        ],
+      },
+      library: {
+        title: "Bookmarks & Watch History",
+        cards: [
+          ["Progress Bar", "Resume Playback"],
+          ["Saved", "Favorites"],
+          ["Subtitles", "Online .srt"],
+          ["Pinned", "Always on Top"],
+        ],
+      },
+    };
+
+    document.querySelectorAll("[data-preview]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const key = el.getAttribute("data-preview");
+        const data = previewData[key];
+        if (!data) return;
+        document.querySelectorAll("[data-preview]").forEach((n) => n.classList.remove("active"));
+        el.classList.add("active");
+        const heading = document.getElementById("preview-heading");
+        const grid = document.getElementById("preview-grid");
+        if (heading) heading.textContent = data.title;
+        if (grid) {
+          grid.innerHTML = data.cards
+            .map(([thumb, title]) => `<div class="poster-card"><div class="poster-thumb">${thumb}</div><div class="poster-title">${title}</div></div>`)
+            .join("");
+        }
+      });
+    });
 
     fetch("https://api.github.com/repos/micareel/micareel/releases?per_page=10")
       .then((res) => (res.ok ? res.json() : null))

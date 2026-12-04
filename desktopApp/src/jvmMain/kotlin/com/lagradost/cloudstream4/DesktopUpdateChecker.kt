@@ -6,7 +6,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Request
 import java.awt.Desktop
+import java.io.File
 import java.net.URI
 
 @Serializable
@@ -96,6 +98,42 @@ object DesktopUpdateChecker {
             false
         }
     }.getOrDefault(false)
+
+    suspend fun downloadAndLaunchInstaller(
+        url: String,
+        onProgress: (Float?) -> Unit,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tempDir = File(System.getProperty("java.io.tmpdir"), "MicaReelUpdates").apply { mkdirs() }
+            val outFile = File(tempDir, "MicaReel-Setup-${System.currentTimeMillis()}.exe")
+            val request = Request.Builder().url(url).build()
+
+            app.baseClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val body = resp.body
+                val total = body.contentLength()
+                var downloaded = 0L
+                val buffer = ByteArray(16 * 1024)
+                body.byteStream().use { input ->
+                    outFile.outputStream().use { output ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (total > 0L) {
+                                onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                            } else {
+                                onProgress(null)
+                            }
+                        }
+                    }
+                }
+            }
+            ProcessBuilder(outFile.absolutePath).start()
+            Unit
+        }
+    }
 
     internal fun isNewerVersion(candidate: String, current: String): Boolean {
         val a = candidate.split(".", "-", "+").mapNotNull { it.toIntOrNull() }

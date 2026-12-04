@@ -627,8 +627,11 @@ fun DesktopSearchScreen(
                                                 Text("View all →", style = MaterialTheme.typography.labelMedium)
                                             }
                                         }
+                                        val uniqueItems = remember(itemsList) {
+                                            itemsList.distinctBy { it.item.url }
+                                        }
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                            items(itemsList, key = { "${source.id}_${it.item.url}" }) { tagged ->
+                                            items(uniqueItems, key = { "${source.id}_${it.item.url}" }) { tagged ->
                                                 MediaPosterCard(
                                                     item = tagged.item,
                                                     onClick = { onOpenDetails(tagged.item, source.id) },
@@ -642,6 +645,9 @@ fun DesktopSearchScreen(
                         }
                     }
                     else -> {
+                        val uniqueGridItems = remember(filteredResults) {
+                            filteredResults.distinctBy { "${it.source.id}_${it.item.url}" }
+                        }
                         LazyVerticalGrid(
                             columns = GridCells.Adaptive(minSize = 164.dp),
                             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -649,7 +655,7 @@ fun DesktopSearchScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            items(filteredResults, key = { "${it.source.id}_${it.item.url}" }) { tagged ->
+                            items(uniqueGridItems, key = { "${it.source.id}_${it.item.url}" }) { tagged ->
                                 MediaPosterCard(
                                     item = tagged.item,
                                     onClick = { onOpenDetails(tagged.item, tagged.source.id) },
@@ -1065,6 +1071,17 @@ fun DesktopMediaDetailsView(
                                                     },
                                                 )
                                             }
+                                        }
+                                    }
+                                    val trailerUrl = remember(loaded) {
+                                        loaded.trailers.firstOrNull()?.extractorUrl?.takeIf { it.isNotBlank() }
+                                    }
+                                    if (trailerUrl != null) {
+                                        OutlinedButton(
+                                            onClick = { DesktopUpdateChecker.openUpdateUrl(trailerUrl) },
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Text("▶ Watch Trailer")
                                         }
                                     }
                                     OutlinedButton(

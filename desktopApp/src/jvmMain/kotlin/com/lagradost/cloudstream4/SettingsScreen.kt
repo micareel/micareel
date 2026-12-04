@@ -75,6 +75,7 @@ fun DesktopSettingsScreen(
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateStatusMsg by remember { mutableStateOf<String?>(null) }
     var foundUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var backupStatusMsg by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     val settingsPath = remember { FilePreferenceStore.defaultSettingsFile().absolutePath }
@@ -299,7 +300,10 @@ fun DesktopSettingsScreen(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 WhiteButton(text = "Copy Path") {
                     runCatching {
                         Toolkit.getDefaultToolkit().systemClipboard.setContents(
@@ -307,6 +311,40 @@ fun DesktopSettingsScreen(
                             null,
                         )
                     }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val target = DesktopBackupManager.pickExportFile()
+                        if (target != null) {
+                            DesktopBackupManager.exportBackup(target)
+                                .onSuccess { count ->
+                                    backupStatusMsg = "Exported $count config/library files to ${target.name}"
+                                }
+                                .onFailure { err ->
+                                    backupStatusMsg = "Export failed: ${err.message}"
+                                }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Export Backup (.zip)")
+                }
+                OutlinedButton(
+                    onClick = {
+                        val src = DesktopBackupManager.pickImportFile()
+                        if (src != null) {
+                            DesktopBackupManager.importBackup(src)
+                                .onSuccess { count ->
+                                    backupStatusMsg = "Restored $count files from ${src.name} — restart MicaReel to apply all changes."
+                                }
+                                .onFailure { err ->
+                                    backupStatusMsg = "Import failed: ${err.message}"
+                                }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Import Backup (.zip)")
                 }
                 OutlinedButton(
                     onClick = {
@@ -320,6 +358,14 @@ fun DesktopSettingsScreen(
                 ) {
                     Text("Reset Defaults")
                 }
+            }
+            backupStatusMsg?.let { msg ->
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
         }
     }
