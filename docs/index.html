@@ -563,7 +563,7 @@
           <code>.cs3</code> extension support, DNS-over-HTTPS privacy, and IDM/FDM download integration to your Windows 11 desktop.
         </p>
         <div class="hero-actions">
-          <a class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest/download/MicaReel-Setup-1.0.0.exe">
+          <a id="hero-download-btn" class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest/download/MicaReel-Setup-1.0.0.exe">
             Download for Windows (.exe)
           </a>
           <a class="btn" href="https://github.com/micareel/micareel" target="_blank" rel="noopener">
@@ -758,7 +758,7 @@
               </p>
             </div>
             <div style="display:flex; flex-wrap:wrap; gap:10px;">
-              <a class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest/download/MicaReel-Setup-1.0.0.exe">
+              <a id="card-download-btn" class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest/download/MicaReel-Setup-1.0.0.exe">
                 ⬇ Download MicaReel-Setup-1.0.0.exe
               </a>
               <a class="btn" href="https://github.com/micareel/micareel/releases" target="_blank" rel="noopener">
@@ -770,6 +770,21 @@
             <h3>Run from Source (Windows 11)</h3>
             <p style="margin-top:6px;">Requires JDK 17 and VLC installed on your system for hardware-accelerated inbuilt playback.</p>
             <div class="code-box">.\gradlew.bat :desktopApp:run --no-daemon</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px;">
+            <div>
+              <h3>Latest &amp; Older Releases</h3>
+              <p style="margin-top:4px;">Direct downloads for the latest build and previous versions.</p>
+            </div>
+            <a class="btn" href="https://github.com/micareel/micareel/releases" target="_blank" rel="noopener">
+              View All on GitHub →
+            </a>
+          </div>
+          <div id="releases-list" style="display:flex; flex-direction:column; gap:10px;">
+            <p style="color:var(--text-muted); font-size:0.9rem;">Loading releases from GitHub...</p>
           </div>
         </div>
       </div>
@@ -815,6 +830,96 @@
       });
     }, { threshold: 0.12 });
     targets.forEach((el) => observer.observe(el));
+
+    fetch("https://api.github.com/repos/micareel/micareel/releases?per_page=10")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((releases) => {
+        const listEl = document.getElementById("releases-list");
+        if (!Array.isArray(releases)) {
+          if (listEl) listEl.innerHTML = '<p style="color:var(--text-muted); font-size:0.9rem;">Check the <a href="https://github.com/micareel/micareel/releases" target="_blank" rel="noopener" style="color:var(--accent); text-decoration:underline;">GitHub Releases</a> page for all versions.</p>';
+          return;
+        }
+        const published = releases.filter((r) => r && !r.draft);
+        if (published.length === 0) {
+          if (listEl) listEl.innerHTML = '<p style="color:var(--text-muted); font-size:0.9rem;">No releases published yet.</p>';
+          return;
+        }
+
+        const latest = published.find((r) => !r.prerelease) || published[0];
+        const latestExe = (latest.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".exe"));
+        if (latestExe && latestExe.browser_download_url) {
+          const heroBtn = document.getElementById("hero-download-btn");
+          const cardBtn = document.getElementById("card-download-btn");
+          if (heroBtn) heroBtn.href = latestExe.browser_download_url;
+          if (cardBtn) {
+            cardBtn.href = latestExe.browser_download_url;
+            cardBtn.textContent = "⬇ Download " + latestExe.name;
+          }
+        }
+
+        if (!listEl) return;
+        listEl.innerHTML = "";
+        published.forEach((rel, idx) => {
+          const isLatest = rel.id === latest.id || idx === 0;
+          const exeAsset = (rel.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".exe"));
+          const dateStr = rel.published_at ? new Date(rel.published_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+
+          const row = document.createElement("div");
+          row.style.cssText = "display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:12px 14px; border-radius:10px; background:var(--surface-elevated); border:1px solid var(--border);";
+
+          const left = document.createElement("div");
+          left.style.cssText = "display:flex; align-items:center; gap:10px; flex-wrap:wrap;";
+
+          const tag = document.createElement("strong");
+          tag.textContent = rel.name || rel.tag_name || "Release";
+          left.appendChild(tag);
+
+          if (isLatest) {
+            const badge = document.createElement("span");
+            badge.textContent = "Latest";
+            badge.style.cssText = "font-size:0.74rem; font-weight:600; padding:2px 8px; border-radius:999px; background:var(--accent-soft); color:var(--accent); border:1px solid rgba(96,165,250,0.35);";
+            left.appendChild(badge);
+          }
+
+          if (dateStr) {
+            const dt = document.createElement("span");
+            dt.textContent = "• " + dateStr;
+            dt.style.cssText = "font-size:0.84rem; color:var(--text-muted);";
+            left.appendChild(dt);
+          }
+
+          const right = document.createElement("div");
+          right.style.cssText = "display:flex; align-items:center; gap:8px; flex-wrap:wrap;";
+
+          if (exeAsset && exeAsset.browser_download_url) {
+            const dl = document.createElement("a");
+            dl.className = isLatest ? "btn btn-primary" : "btn";
+            dl.style.padding = "7px 14px";
+            dl.style.fontSize = "0.84rem";
+            dl.href = exeAsset.browser_download_url;
+            dl.textContent = "⬇ " + exeAsset.name;
+            right.appendChild(dl);
+          }
+
+          const notes = document.createElement("a");
+          notes.className = "btn";
+          notes.style.padding = "7px 14px";
+          notes.style.fontSize = "0.84rem";
+          notes.href = rel.html_url || "https://github.com/micareel/micareel/releases";
+          notes.target = "_blank";
+          notes.rel = "noopener";
+          notes.textContent = "Notes";
+          right.appendChild(notes);
+
+          row.appendChild(left);
+          row.appendChild(right);
+          listEl.appendChild(row);
+        });
+      })
+      .catch(() => {
+        const listEl = document.getElementById("releases-list");
+        if (listEl) listEl.innerHTML = '<p style="color:var(--text-muted); font-size:0.9rem;">Check <a href="https://github.com/micareel/micareel/releases" target="_blank" rel="noopener" style="color:var(--accent); text-decoration:underline;">GitHub Releases</a> for all versions.</p>';
+      });
   </script>
 </body>
 </html>
