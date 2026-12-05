@@ -64,6 +64,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -211,6 +213,93 @@ fun DesktopHomeScreen(
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
+                        val heroItem = rows.firstOrNull()?.list?.firstOrNull()
+                        if (heroItem != null) {
+                            item(key = "home_hero_banner") {
+                                val heroBookmarked = libraryState.bookmarks.any { it.url == heroItem.url }
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth().height(230.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        AsyncImage(
+                                            model = heroItem.posterUrl,
+                                            contentDescription = heroItem.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.horizontalGradient(
+                                                        colors = listOf(
+                                                            Color(0xF0101218),
+                                                            Color(0xCC101218),
+                                                            Color(0x55101218),
+                                                        ),
+                                                    ),
+                                                ),
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .align(Alignment.CenterStart)
+                                                .fillMaxWidth(0.68f)
+                                                .padding(24.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                            ) {
+                                                Text(
+                                                    text = "Featured • ${selectedSource.displayName}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = heroItem.name,
+                                                style = MaterialTheme.typography.headlineMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            val heroMeta = buildList {
+                                                heroItem.type?.name?.let { add(it) }
+                                                heroItem.score?.toDouble()?.let { add("★ ${((it * 10).toInt() / 10.0)}") }
+                                            }.joinToString("  •  ")
+                                            if (heroMeta.isNotBlank()) {
+                                                Text(
+                                                    text = heroMeta,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = Color.White.copy(alpha = 0.8f),
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                WhiteButton(text = "▶ Open & Watch") {
+                                                    onOpenDetails(heroItem, selectedSource.id)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { libraryStore.toggleBookmark(heroItem, selectedSource) },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (heroBookmarked) "★ Bookmarked" else "☆ Bookmark",
+                                                        color = Color.White,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (libraryState.history.isNotEmpty()) {
                             item(key = "continue_watching_row") {
                                 Surface(
@@ -265,11 +354,14 @@ fun DesktopHomeScreen(
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
+                                    val uniqueSectionItems = remember(section.list) {
+                                        section.list.distinctBy { it.url }
+                                    }
                                     LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        items(section.list, key = { "${section.name}_${it.url}" }) { item ->
+                                        items(uniqueSectionItems, key = { "${section.name}_${it.url}" }) { item ->
                                             MediaPosterCard(
                                                 item = item,
                                                 onClick = { onOpenDetails(item, selectedSource.id) },
@@ -328,6 +420,8 @@ fun DesktopSearchScreen(
     onOpenExtensions: () -> Unit,
     onOpenDetails: (item: SearchResponse, sourceId: String?) -> Unit,
     modifier: Modifier = Modifier,
+    initialQuery: String? = null,
+    onConsumeInitialQuery: () -> Unit = {},
 ) {
     var query by remember { mutableStateOf("") }
     var searchAllSources by remember { mutableStateOf(false) }
@@ -399,6 +493,14 @@ fun DesktopSearchScreen(
                     .onFailure { error = it.message ?: "Search failed" }
             }
             loading = false
+        }
+    }
+
+    LaunchedEffect(initialQuery) {
+        val q = initialQuery?.trim()
+        if (!q.isNullOrBlank()) {
+            executeSearch(q)
+            onConsumeInitialQuery()
         }
     }
 
@@ -847,9 +949,10 @@ fun DesktopMediaDetailsView(
     repository: DesktopMediaRepository,
     libraryStore: DesktopLibraryStore,
     onBack: () -> Unit,
-    onOpenDetails: (SearchResponse) -> Unit,
+    onOpenDetails: (SearchResponse, String?) -> Unit,
     onPlayInbuilt: (InbuiltPlayerRequest) -> Unit,
     modifier: Modifier = Modifier,
+    onSearchActor: (String) -> Unit = {},
 ) {
     val libraryState by libraryStore.state.collectAsState()
     val isBookmarked = remember(libraryState.bookmarks, selectedItem.url) {
@@ -1106,6 +1209,7 @@ fun DesktopMediaDetailsView(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 items(cast.take(15), key = { "${it.actor.name}_${it.roleString}" }) { actorData ->
                                     Surface(
+                                        onClick = { onSearchActor(actorData.actor.name) },
                                         shape = RoundedCornerShape(10.dp),
                                         color = MaterialTheme.colorScheme.surfaceContainer,
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
@@ -1202,19 +1306,33 @@ fun DesktopMediaDetailsView(
                         }
                     }
 
-                    // Recommendations
-                    loaded.recommendations?.takeIf { it.isNotEmpty() }?.let { recs ->
+                    // Recommendations (from extension, or TMDB fallback if extension has none)
+                    val directRecs = loaded.recommendations.orEmpty()
+                    var fallbackRecs by remember(loaded.url) { mutableStateOf<List<SearchResponse>>(emptyList()) }
+                    LaunchedEffect(loaded.url, directRecs.size) {
+                        if (directRecs.isEmpty() && selectedSource !is DesktopSource.Tmdb) {
+                            fallbackRecs = repository.loadTmdbFallbackRecommendations(loaded.name)
+                        }
+                    }
+                    val shownRecs = if (directRecs.isNotEmpty()) directRecs else fallbackRecs
+                    val isFallbackRecs = directRecs.isEmpty() && fallbackRecs.isNotEmpty()
+                    if (shownRecs.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "Recommendations",
+                                text = if (isFallbackRecs) "More Like This" else "Recommendations",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(recs.take(15), key = { it.url }) { rec ->
+                                items(shownRecs.take(15).distinctBy { it.url }, key = { it.url }) { rec ->
                                     MediaPosterCard(
                                         item = rec,
-                                        onClick = { onOpenDetails(rec) },
+                                        onClick = {
+                                            onOpenDetails(
+                                                rec,
+                                                if (isFallbackRecs) DesktopSource.Tmdb.id else null,
+                                            )
+                                        },
                                         modifier = Modifier.width(148.dp),
                                     )
                                 }

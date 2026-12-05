@@ -266,6 +266,7 @@ fun DesktopInbuiltPlayerScreen(
     var selectedAudioTrackId by remember { mutableIntStateOf(-1) }
     var subtitleTracks by remember { mutableStateOf<List<TrackDescription>>(emptyList()) }
     var selectedSubtitleTrackId by remember { mutableIntStateOf(-1) }
+    var subtitleDelayUs by remember { mutableLongStateOf(0L) }
 
     val scope = rememberCoroutineScope()
     val playerFocusRequester = remember { FocusRequester() }
@@ -532,7 +533,11 @@ fun DesktopInbuiltPlayerScreen(
             options.add(":http-user-agent=$ua")
         }
         activeSubtitle?.url?.takeIf { it.isNotBlank() }?.let { subUrl ->
-            options.add(":sub-file=$subUrl")
+            if (subUrl.startsWith("http://", ignoreCase = true) || subUrl.startsWith("https://", ignoreCase = true)) {
+                options.add(":input-slave=$subUrl")
+            } else {
+                options.add(":sub-file=$subUrl")
+            }
         }
 
         mp.media().play(streamUrl, *options.toTypedArray())
@@ -587,6 +592,17 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
+    fun shiftSubtitleDelay(deltaUs: Long) {
+        subtitleDelayUs = if (deltaUs == 0L) 0L else (subtitleDelayUs + deltaUs).coerceIn(-30_000_000L, 30_000_000L)
+        mediaPlayer?.subpictures()?.setDelay(subtitleDelayUs)
+        val secs = subtitleDelayUs / 1_000_000.0
+        osdMessage = if (subtitleDelayUs == 0L) {
+            "Subtitle Sync: 0.0s"
+        } else {
+            String.format("Subtitle Sync: %+.1fs", secs)
+        }
+    }
+
     fun handleKeyCode(keyCode: Int): Boolean {
         bumpActivity()
         if (keyCode == AwtKeyEvent.VK_X) {
@@ -624,6 +640,8 @@ fun DesktopInbuiltPlayerScreen(
             AwtKeyEvent.VK_OPEN_BRACKET -> { adjustSpeed(-0.25f); osdMessage = "Speed: ${playbackRate}x"; true }
             AwtKeyEvent.VK_CLOSE_BRACKET -> { adjustSpeed(0.25f); osdMessage = "Speed: ${playbackRate}x"; true }
             AwtKeyEvent.VK_A -> { cycleAspectRatio(); osdMessage = "Aspect: ${aspectMode.label}"; true }
+            AwtKeyEvent.VK_G -> { shiftSubtitleDelay(-500_000L); true }
+            AwtKeyEvent.VK_B -> { shiftSubtitleDelay(500_000L); true }
             AwtKeyEvent.VK_F12 -> { takeSnapshot(); true }
             AwtKeyEvent.VK_S -> { activeDialog = PlayerDialogType.Sources; true }
             AwtKeyEvent.VK_E -> { if (request.episodes.isNotEmpty()) activeDialog = PlayerDialogType.Episodes; true }
@@ -1158,6 +1176,31 @@ fun DesktopInbuiltPlayerScreen(
                     }
                 }
 
+                Text(
+                    text = String.format("Subtitle Timing Sync (%+.1fs)", subtitleDelayUs / 1_000_000.0),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { shiftSubtitleDelay(-500_000L) },
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text("-0.5s (G)")
+                    }
+                    OutlinedButton(
+                        onClick = { shiftSubtitleDelay(0L) },
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text("Reset (0s)")
+                    }
+                    OutlinedButton(
+                        onClick = { shiftSubtitleDelay(500_000L) },
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text("+0.5s (B)")
+                    }
+                }
+
                 Text("Embedded Subtitles", style = MaterialTheme.typography.labelLarge)
                 if (subtitleTracks.isEmpty() && currentSubtitles.isEmpty()) {
                     Text("No subtitle tracks loaded", style = MaterialTheme.typography.bodySmall)
@@ -1376,6 +1419,9 @@ fun DesktopInbuiltPlayerScreen(
                 "S" to "Switch Stream Source",
                 "E" to "Open Episodes List",
                 "C" to "Audio & Subtitles",
+                "G / B" to "Subtitle Sync -0.5s / +0.5s",
+                "T" to "Always on Top (Pin)",
+                "F12" to "Save Video Snapshot",
                 "X" to "Lock / Unlock Controls",
                 "H / ?" to "Show / Hide Shortcuts",
             )

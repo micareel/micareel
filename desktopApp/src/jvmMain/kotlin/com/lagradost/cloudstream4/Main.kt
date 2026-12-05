@@ -123,6 +123,7 @@ fun main(args: Array<String>) {
     }
     var sidebarExpanded by remember { mutableStateOf(true) }
     var selectedMedia by remember { mutableStateOf<SearchResponse?>(null) }
+    var pendingSearchQuery by remember { mutableStateOf<String?>(null) }
     var activePlayerRequest by remember { mutableStateOf<InbuiltPlayerRequest?>(null) }
     var isPlayerAlwaysOnTop by remember { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
@@ -382,8 +383,16 @@ fun main(args: Array<String>) {
                                                     repository = mediaRepository,
                                                     libraryStore = libraryStore,
                                                     onBack = { selectedMedia = null },
-                                                    onOpenDetails = { selectedMedia = it },
+                                                    onOpenDetails = { item, sourceId ->
+                                                        if (sourceId != null) selectedSourcePref.set(sourceId)
+                                                        selectedMedia = item
+                                                    },
                                                     onPlayInbuilt = { activePlayerRequest = it },
+                                                    onSearchActor = { actorName ->
+                                                        pendingSearchQuery = actorName
+                                                        selectedMedia = null
+                                                        activeTab = DesktopTab.Search
+                                                    },
                                                 )
                                             } else {
                                                 when (activeTab) {
@@ -409,6 +418,8 @@ fun main(args: Array<String>) {
                                                             if (sourceId != null) selectedSourcePref.set(sourceId)
                                                             selectedMedia = item
                                                         },
+                                                        initialQuery = pendingSearchQuery,
+                                                        onConsumeInitialQuery = { pendingSearchQuery = null },
                                                     )
                                                     DesktopTab.Extensions -> DesktopExtensionsScreen(
                                                         viewModel = extensionsViewModel,

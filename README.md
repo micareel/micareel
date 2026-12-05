@@ -33,7 +33,7 @@
 
 ## Download & Install (Windows 11)
 
-1. Download **`MicaReel-Setup-1.0.0.exe`** from [Releases](https://github.com/micareel/micareel/releases/latest/download/MicaReel-Setup-1.0.0.exe) (or via [micareel.github.io/micareel](https://micareel.github.io/micareel/)).
+1. Download **`MicaReel-Setup`** from or via [micareel.github.io/micareel](https://micareel.github.io/micareel/).
 2. Double-click the `.exe` — it installs automatically in one click and launches **MicaReel** right away.
 3. *(Recommended)* Install [VLC Media Player](https://www.videolan.org/vlc/) for hardware-accelerated inbuilt playback.
 

@@ -249,6 +249,18 @@ class DesktopMediaRepository {
         null
     }
 
+    suspend fun loadTmdbFallbackRecommendations(title: String): List<SearchResponse> = withContext(Dispatchers.IO) {
+        val cleanTitle = title
+            .replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleanTitle.isBlank()) return@withContext emptyList()
+        runCatching {
+            val match = tmdbProvider.search(cleanTitle)?.firstOrNull() ?: return@runCatching emptyList()
+            tmdbProvider.load(match.url)?.recommendations.orEmpty()
+        }.getOrElse { emptyList() }
+    }
+
     data class ExtractedMediaLinks(
         val links: List<ExtractorLink>,
         val subtitles: List<SubtitleFile>,
