@@ -28,7 +28,9 @@ private const val DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 private const val DWMWA_WINDOW_CORNER_PREFERENCE = 33
 private const val DWMWA_BORDER_COLOR = 34
 private const val DWMWA_SYSTEMBACKDROP_TYPE = 38
+private const val DWMWCP_DONOTROUND = 1
 private const val DWMWCP_ROUND = 2
+private const val DWMWA_COLOR_NONE = -2 // 0xFFFFFFFE
 private const val DWMSBT_MAINWINDOW = 2
 
 /**
@@ -81,6 +83,26 @@ fun enableWindows11DwmAnimations(window: Window) {
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             IntByReference(DWMSBT_MAINWINDOW),
+            4,
+        )
+    }
+}
+
+fun setWindows11FullscreenBorder(window: Window, isFullscreen: Boolean) {
+    if (!System.getProperty("os.name", "").contains("Windows", ignoreCase = true)) return
+    runCatching {
+        val pointer = Native.getComponentPointer(window) ?: return
+        val hwnd = HWND(pointer)
+        DwmApi.INSTANCE.DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            IntByReference(if (isFullscreen) DWMWCP_DONOTROUND else DWMWCP_ROUND),
+            4,
+        )
+        DwmApi.INSTANCE.DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            IntByReference(if (isFullscreen) DWMWA_COLOR_NONE else 0x004B3F3A),
             4,
         )
     }

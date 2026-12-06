@@ -72,18 +72,15 @@ import androidx.compose.ui.window.rememberDialogState
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream4.compose.WhiteButton
-import com.sun.jna.NativeLibrary
+import com.sun.jna.Native
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import uk.co.caprica.vlcj.factory.MediaPlayerFactory
-import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery
-import uk.co.caprica.vlcj.player.base.MediaPlayer
-import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
-import uk.co.caprica.vlcj.player.base.TrackDescription
+import kotlinx.coroutines.withContext
 import java.awt.AWTEvent
 import java.awt.Canvas
 import java.awt.FileDialog
@@ -130,31 +127,6 @@ data class InbuiltPlayerRequest(
     val hasNextEpisode: Boolean get() = currentEpisodeIndex in 0 until episodes.lastIndex
 }
 
-private object VlcNativeLoader {
-    @Volatile
-    private var initialized = false
-
-    fun ensureLoaded(): Boolean {
-        if (initialized) return true
-        val discovered = runCatching { NativeDiscovery().discover() }.getOrDefault(false)
-        if (!discovered) {
-            listOf(
-                "C:\\Program Files\\VideoLAN\\VLC",
-                "C:\\Program Files (x86)\\VideoLAN\\VLC",
-            ).firstOrNull { File(it, "libvlc.dll").isFile }?.let { path ->
-                NativeLibrary.addSearchPath("libvlc", path)
-                NativeLibrary.addSearchPath("libvlccore", path)
-            }
-        }
-        initialized = runCatching {
-            val f = MediaPlayerFactory("--quiet")
-            f.release()
-            true
-        }.getOrDefault(false)
-        return initialized
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun DesktopInbuiltPlayerScreen(
@@ -167,6 +139,8 @@ fun DesktopInbuiltPlayerScreen(
     modifier: Modifier = Modifier,
     isAlwaysOnTop: Boolean = false,
     onToggleAlwaysOnTop: () -> Unit = {},
+    onMinimizeWindow: () -> Unit = {},
+    windowScope: androidx.compose.ui.window.WindowScope? = null,
 ) {
     var currentTitle by remember(request) { mutableStateOf(request.title) }
     var currentLinks by remember(request) { mutableStateOf(request.links) }
@@ -177,6 +151,7 @@ fun DesktopInbuiltPlayerScreen(
 
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
+    var fileLoaded by remember(request) { mutableStateOf(false) }
     var playerError by remember { mutableStateOf<String?>(null) }
 
     var currentTimeMs by remember { mutableLongStateOf(0L) }
@@ -215,9 +190,20 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
+    var lastPointerScreenPos by remember { mutableStateOf(runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()) }
+
     fun bumpActivity() {
         lastActivityTick = System.currentTimeMillis()
         controlsVisible = true
+    }
+
+    fun bumpActivityOnMove() {
+        val current = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: return
+        val prev = lastPointerScreenPos
+        if (prev == null || kotlin.math.abs(current.x - prev.x) >= 4 || kotlin.math.abs(current.y - prev.y) >= 4) {
+            lastPointerScreenPos = current
+            bumpActivity()
+        }
     }
 
     // Auto-save Watch History every 5 seconds while playing
@@ -249,39 +235,36 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
-    // Poll global cursor position because libvlc's child HWND consumes native WM_MOUSEMOVE events
+    // Poll global cursor position because native child HWND consumes WM_MOUSEMOVE events
     LaunchedEffect(Unit) {
-        var lastPoint: Point? = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
         while (true) {
             delay(120)
-            val currentPoint = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
-            if (currentPoint != null && currentPoint != lastPoint) {
-                lastPoint = currentPoint
-                bumpActivity()
-            }
+            bumpActivityOnMove()
         }
     }
 
-    var audioTracks by remember { mutableStateOf<List<TrackDescription>>(emptyList()) }
+    var audioTracks by remember { mutableStateOf<List<MpvTrack>>(emptyList()) }
     var selectedAudioTrackId by remember { mutableIntStateOf(-1) }
-    var subtitleTracks by remember { mutableStateOf<List<TrackDescription>>(emptyList()) }
+    var subtitleTracks by remember { mutableStateOf<List<MpvTrack>>(emptyList()) }
     var selectedSubtitleTrackId by remember { mutableIntStateOf(-1) }
     var subtitleDelayUs by remember { mutableLongStateOf(0L) }
 
     val scope = rememberCoroutineScope()
     val playerFocusRequester = remember { FocusRequester() }
-    val vlcReady = remember { VlcNativeLoader.ensureLoaded() }
-    val factory = remember(vlcReady) {
-        if (vlcReady) {
-            runCatching {
-                MediaPlayerFactory("--quiet", "--no-video-title-show", "--network-caching=1500")
-            }.getOrNull()
-        } else {
-            null
+    var mpvInitializing by remember { mutableStateOf(true) }
+    var mpvInitialized by remember { mutableStateOf(false) }
+    var mpvStatusMessage by remember { mutableStateOf("Starting native video engine...") }
+    var mpvController by remember { mutableStateOf<MpvPlayerController?>(null) }
+
+    LaunchedEffect(Unit) {
+        val controller = withContext(Dispatchers.IO) {
+            val api = MpvNativeLoader.ensureLoaded { status ->
+                mpvStatusMessage = status
+            }
+            api?.let { MpvPlayerController.create(it) }
         }
-    }
-    val mediaPlayer = remember(factory) {
-        factory?.mediaPlayers()?.newEmbeddedMediaPlayer()
+        mpvController = controller
+        mpvInitializing = false
     }
     var canvasReady by remember { mutableStateOf(false) }
     val videoCanvas = remember {
@@ -291,7 +274,7 @@ fun DesktopInbuiltPlayerScreen(
                 isFocusable = false
                 addMouseMotionListener(object : MouseMotionAdapter() {
                     override fun mouseMoved(e: MouseEvent?) {
-                        bumpActivity()
+                        bumpActivityOnMove()
                     }
                 })
                 addMouseListener(object : MouseAdapter() {
@@ -311,7 +294,7 @@ fun DesktopInbuiltPlayerScreen(
                     volume = nextVol
                     isMuted = nextVol == 0
                     volumePref.set(nextVol)
-                    mediaPlayer?.audio()?.setVolume(nextVol)
+                    mpvController?.setVolume(nextVol)
                     osdMessage = if (isMuted) "Muted" else "Volume: $nextVol%"
                 }
             }
@@ -331,9 +314,10 @@ fun DesktopInbuiltPlayerScreen(
         val src = request.source ?: return
         nextEpisodeCountdown = null
         activeDialog = PlayerDialogType.None
+        fileLoaded = false
         isBuffering = true
         playerError = null
-        mediaPlayer?.controls()?.stop()
+        mpvController?.stop()
 
         scope.launch {
             runCatching { repository.loadLinks(src, ep.data) }
@@ -380,95 +364,73 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
-    // Manage mediaPlayer & factory lifecycle for the lifetime of the player screen only
-    DisposableEffect(mediaPlayer) {
-        if (mediaPlayer == null || factory == null) {
-            playerError = "VLC runtime (libvlc.dll) not found. Please install VLC 64-bit."
+    // Manage libmpv controller lifecycle for the lifetime of the player screen only
+    DisposableEffect(mpvController, mpvInitializing) {
+        if (mpvInitializing) {
+            return@DisposableEffect onDispose {}
+        }
+        val mp = mpvController
+        if (mp == null) {
+            val detail = MpvNativeLoader.lastError?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            playerError = "Native video engine (libmpv-2.dll) could not be loaded$detail. Check your internet connection and retry."
             isBuffering = false
             return@DisposableEffect onDispose {}
         }
 
-        val listener = object : MediaPlayerEventAdapter() {
-            override fun playing(mp: MediaPlayer) {
-                isPlaying = true
-                isBuffering = false
-                playerError = null
-                fallbackNotice = null
-                scope.launch(Dispatchers.IO) {
-                    delay(300)
-                    runCatching {
-                        audioTracks = mp.audio().trackDescriptions()
-                        selectedAudioTrackId = mp.audio().track()
-                        val subs = mp.subpictures().trackDescriptions()
-                        subtitleTracks = subs
-                        var currentSubTrack = mp.subpictures().track()
-                        if (preferredSubLang.equals("Off", ignoreCase = true)) {
-                            mp.subpictures().setTrack(-1)
-                            currentSubTrack = -1
-                        } else if (!preferredSubLang.equals("Auto", ignoreCase = true)) {
-                            val match = subs.firstOrNull {
-                                it.id() >= 0 && (it.description() ?: "").contains(preferredSubLang, ignoreCase = true)
-                            }
-                            if (match != null) {
-                                mp.subpictures().setTrack(match.id())
-                                currentSubTrack = match.id()
-                            }
-                        }
-                        selectedSubtitleTrackId = currentSubTrack
+        mp.onFileLoaded = {
+            fileLoaded = true
+            isPlaying = true
+            isBuffering = false
+            playerError = null
+            fallbackNotice = null
+            scope.launch(Dispatchers.IO) {
+                delay(250)
+                val tracks = mp.getTracks()
+                val aTracks = tracks.filter { it.type == "audio" }
+                val sTracks = tracks.filter { it.type == "sub" }
+                audioTracks = aTracks
+                selectedAudioTrackId = aTracks.firstOrNull { it.selected }?.id ?: aTracks.firstOrNull()?.id ?: -1
+                subtitleTracks = sTracks
+
+                var currentSubTrack = sTracks.firstOrNull { it.selected }?.id ?: -1
+                if (preferredSubLang.equals("Off", ignoreCase = true)) {
+                    mp.setSubtitleTrack(-1)
+                    currentSubTrack = -1
+                } else if (!preferredSubLang.equals("Auto", ignoreCase = true)) {
+                    val match = sTracks.firstOrNull {
+                        it.displayName().contains(preferredSubLang, ignoreCase = true)
+                    }
+                    if (match != null) {
+                        mp.setSubtitleTrack(match.id)
+                        currentSubTrack = match.id
                     }
                 }
-            }
-
-            override fun paused(mp: MediaPlayer) {
-                isPlaying = false
-            }
-
-            override fun stopped(mp: MediaPlayer) {
-                isPlaying = false
-            }
-
-            override fun finished(mp: MediaPlayer) {
-                isPlaying = false
-                if (currentEpIndex in 0 until request.episodes.lastIndex) {
-                    nextEpisodeCountdown = 5
-                }
-            }
-
-            override fun buffering(mp: MediaPlayer, newCache: Float) {
-                isBuffering = newCache < 99f
-            }
-
-            override fun lengthChanged(mp: MediaPlayer, newLength: Long) {
-                totalTimeMs = newLength.coerceAtLeast(0L)
-            }
-
-            override fun timeChanged(mp: MediaPlayer, newTime: Long) {
-                if (!isSeeking) {
-                    currentTimeMs = newTime.coerceAtLeast(0L)
-                    if (totalTimeMs > 0) {
-                        seekSliderPos = (newTime.toFloat() / totalTimeMs.toFloat()).coerceIn(0f, 1f)
-                    }
-                }
-            }
-
-            override fun error(mp: MediaPlayer) {
-                val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
-                if (nextLink != null) {
-                    triedUrls = triedUrls + nextLink.url
-                    isBuffering = true
-                    playerError = null
-                    fallbackNotice = "Source failed — switching to ${nextLink.name.ifBlank { nextLink.source }}..."
-                    activeLink = nextLink
-                } else {
-                    isBuffering = false
-                    isPlaying = false
-                    fallbackNotice = null
-                    playerError = "Playback error on ${activeLink.name}. Try switching stream source."
-                }
+                selectedSubtitleTrackId = currentSubTrack
             }
         }
-
-        mediaPlayer.events().addMediaPlayerEventListener(listener)
+        mp.onPlayingChanged = { playing -> isPlaying = playing }
+        mp.onBufferingChanged = { buffering -> isBuffering = buffering }
+        mp.onEndReached = {
+            isPlaying = false
+            if (currentEpIndex in 0 until request.episodes.lastIndex) {
+                nextEpisodeCountdown = 5
+            }
+        }
+        mp.onError = {
+            val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
+            if (nextLink != null) {
+                triedUrls = triedUrls + nextLink.url
+                isBuffering = true
+                playerError = null
+                fallbackNotice = "Source failed — switching to ${nextLink.name.ifBlank { nextLink.source }}..."
+                activeLink = nextLink
+            } else {
+                isBuffering = false
+                isPlaying = false
+                fallbackNotice = null
+                playerError = "Playback error on ${activeLink.name}. Try switching stream source."
+            }
+        }
 
         onDispose {
             val item = request.mediaItem
@@ -483,28 +445,69 @@ fun DesktopInbuiltPlayerScreen(
                     durationMs = totalTimeMs,
                 )
             }
-            runCatching {
-                mediaPlayer.events().removeMediaPlayerEventListener(listener)
-                mediaPlayer.controls().stop()
-                mediaPlayer.release()
-                factory.release()
+            mpvInitialized = false
+            runCatching { mp.release() }
+        }
+    }
+
+    // Poll playback position & buffering state smoothly while mpv is initialized
+    LaunchedEffect(mpvController, mpvInitialized) {
+        val mp = mpvController ?: return@LaunchedEffect
+        if (!mpvInitialized) return@LaunchedEffect
+        while (true) {
+            delay(250)
+            val dur = mp.getDurationMs()
+            if (dur > 0L) {
+                totalTimeMs = dur
+                if (!fileLoaded) fileLoaded = true
+            }
+            if (!isSeeking) {
+                val pos = mp.getTimeMs()
+                currentTimeMs = pos
+                if (dur > 0L) {
+                    seekSliderPos = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                }
+            }
+            if (playerError == null && dur > 0L) {
+                isBuffering = mp.isBuffering()
+                val eof = mp.isEofReached()
+                isPlaying = !mp.isPaused() && !eof
+                if (eof && currentEpIndex in 0 until request.episodes.lastIndex && nextEpisodeCountdown == null) {
+                    nextEpisodeCountdown = 5
+                }
+            } else {
+                isBuffering = playerError == null && !fileLoaded
+                isPlaying = false
             }
         }
     }
 
-    // Attach video surface and start/switch media whenever Canvas HWND is ready and activeLink changes
-    LaunchedEffect(mediaPlayer, activeLink, canvasReady) {
-        val mp = mediaPlayer ?: return@LaunchedEffect
-        val fac = factory ?: return@LaunchedEffect
+    // Attach HWND, initialize libmpv once, and start/switch media whenever activeLink changes
+    LaunchedEffect(mpvController, activeLink, canvasReady) {
+        val mp = mpvController ?: return@LaunchedEffect
         if (!canvasReady || !videoCanvas.isDisplayable) return@LaunchedEffect
 
-        runCatching {
-            mp.videoSurface().set(fac.videoSurfaces().newVideoSurface(videoCanvas))
-        }.onFailure { err ->
-            playerError = "Video surface error: ${err.message}"
-            isBuffering = false
-            return@LaunchedEffect
+        if (!mpvInitialized) {
+            val hwnd = runCatching { Native.getComponentID(videoCanvas) }.getOrDefault(0L)
+            if (hwnd == 0L) {
+                playerError = "Video surface handle unavailable."
+                isBuffering = false
+                return@LaunchedEffect
+            }
+            val cachingMs = prefs.getInt("desktop_player_network_caching_ms", 1500).get().coerceIn(500, 15000)
+            val ok = withContext(Dispatchers.IO) {
+                mp.attachWindow(hwnd)
+                mp.initialize(cachingMs)
+            }
+            if (!ok) {
+                playerError = "Failed to initialize libmpv Direct3D11 engine."
+                isBuffering = false
+                return@LaunchedEffect
+            }
+            mpvInitialized = true
         }
+
+        fileLoaded = false
         isBuffering = true
         playerError = null
         currentTimeMs = 0L
@@ -520,40 +523,34 @@ fun DesktopInbuiltPlayerScreen(
             LocalStreamProxy.registerStream(activeLink)
         }
 
-        val options = mutableListOf<String>()
         val resumeMs = request.mediaItem?.let { libraryStore.getSavedPositionMs(it.url, currentEpIndex) } ?: 0L
-        if (resumeMs > 5_000L) {
-            options.add(":start-time=${resumeMs / 1000L}")
-        }
-        if (streamUrl == activeLink.url && activeLink.referer.isNotBlank()) {
-            options.add(":http-referrer=${activeLink.referer}")
-        }
-        val ua = activeLink.headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
-        if (streamUrl == activeLink.url && !ua.isNullOrBlank()) {
-            options.add(":http-user-agent=$ua")
-        }
-        activeSubtitle?.url?.takeIf { it.isNotBlank() }?.let { subUrl ->
-            if (subUrl.startsWith("http://", ignoreCase = true) || subUrl.startsWith("https://", ignoreCase = true)) {
-                options.add(":input-slave=$subUrl")
-            } else {
-                options.add(":sub-file=$subUrl")
-            }
-        }
+        val useDirectHeaders = streamUrl == activeLink.url
 
-        mp.media().play(streamUrl, *options.toTypedArray())
-        mp.audio().setVolume(if (isMuted) 0 else volume)
-        mp.controls().setRate(playbackRate)
-        mp.video().setAspectRatio(aspectMode.vlcRatio)
+        withContext(Dispatchers.IO) {
+            mp.play(
+                url = streamUrl,
+                referer = if (useDirectHeaders) activeLink.referer else "",
+                headers = if (useDirectHeaders) activeLink.headers else emptyMap(),
+                startSeconds = if (resumeMs > 5_000L) resumeMs / 1000L else 0L,
+                subtitleUrl = activeSubtitle?.url?.takeIf { it.isNotBlank() },
+            )
+            mp.setVolume(if (isMuted) 0 else volume)
+            mp.setSpeed(playbackRate)
+            mp.setAspectRatio(aspectMode.vlcRatio)
+        }
     }
 
     fun togglePlayPause() {
-        mediaPlayer?.controls()?.pause()
+        val mp = mpvController ?: return
+        val nextPaused = !mp.isPaused()
+        mp.setPaused(nextPaused)
+        isPlaying = !nextPaused
     }
 
     fun seekBy(deltaMs: Long) {
-        val mp = mediaPlayer ?: return
+        val mp = mpvController ?: return
         val target = (currentTimeMs + deltaMs).coerceIn(0L, totalTimeMs.coerceAtLeast(currentTimeMs + deltaMs))
-        mp.controls().setTime(target)
+        mp.seekToMs(target)
         currentTimeMs = target
     }
 
@@ -564,27 +561,27 @@ fun DesktopInbuiltPlayerScreen(
         isMuted = false
         volume = (volume + delta).coerceIn(0, 100)
         volumePref.set(volume)
-        mediaPlayer?.audio()?.setVolume(volume)
+        mpvController?.setVolume(volume)
     }
 
     fun adjustSpeed(delta: Float) {
         playbackRate = (playbackRate + delta).coerceIn(0.25f, 3.0f)
         speedPref.set(playbackRate)
-        mediaPlayer?.controls()?.setRate(playbackRate)
+        mpvController?.setSpeed(playbackRate)
     }
 
     fun cycleAspectRatio() {
         val modes = PlayerAspectMode.entries
         aspectMode = modes[(aspectMode.ordinal + 1) % modes.size]
         aspectPref.set(aspectMode.name)
-        mediaPlayer?.video()?.setAspectRatio(aspectMode.vlcRatio)
+        mpvController?.setAspectRatio(aspectMode.vlcRatio)
     }
 
     fun takeSnapshot() {
-        val mp = mediaPlayer ?: return
+        val mp = mpvController ?: return
         val outDir = File(System.getProperty("user.home"), "Pictures/MicaReel").apply { mkdirs() }
         val outFile = File(outDir, "MicaReel_${System.currentTimeMillis()}.png")
-        val saved = runCatching { mp.snapshots().save(outFile) }.getOrDefault(false)
+        val saved = runCatching { mp.takeSnapshot(outFile.absolutePath) }.getOrDefault(false)
         osdMessage = if (saved) {
             "Snapshot saved: ${outFile.name}"
         } else {
@@ -594,8 +591,8 @@ fun DesktopInbuiltPlayerScreen(
 
     fun shiftSubtitleDelay(deltaUs: Long) {
         subtitleDelayUs = if (deltaUs == 0L) 0L else (subtitleDelayUs + deltaUs).coerceIn(-30_000_000L, 30_000_000L)
-        mediaPlayer?.subpictures()?.setDelay(subtitleDelayUs)
         val secs = subtitleDelayUs / 1_000_000.0
+        mpvController?.setSubtitleDelaySeconds(secs)
         osdMessage = if (subtitleDelayUs == 0L) {
             "Subtitle Sync: 0.0s"
         } else {
@@ -625,7 +622,7 @@ fun DesktopInbuiltPlayerScreen(
             AwtKeyEvent.VK_DOWN -> { adjustVolume(-5); osdMessage = "Volume: $volume%"; true }
             AwtKeyEvent.VK_M -> {
                 isMuted = !isMuted
-                mediaPlayer?.audio()?.setVolume(if (isMuted) 0 else volume)
+                mpvController?.setVolume(if (isMuted) 0 else volume)
                 osdMessage = if (isMuted) "Muted" else "Volume: $volume%"
                 true
             }
@@ -681,7 +678,7 @@ fun DesktopInbuiltPlayerScreen(
             .background(Color.Black)
             .focusRequester(playerFocusRequester)
             .focusable()
-            .onPointerEvent(PointerEventType.Move) { bumpActivity() }
+            .onPointerEvent(PointerEventType.Move) { bumpActivityOnMove() }
             .onPointerEvent(PointerEventType.Press) { bumpActivity() },
     ) {
         // Top Bar (animated slide + fade, auto-hides after 2.5s and hidden when locked)
@@ -690,14 +687,15 @@ fun DesktopInbuiltPlayerScreen(
             enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it / 2 },
             exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { -it / 2 },
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF101012))
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+            val topBarContent: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF101012))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -760,7 +758,19 @@ fun DesktopInbuiltPlayerScreen(
                         label = "?",
                         onClick = { activeDialog = PlayerDialogType.Shortcuts },
                     )
+                    PlayerPillButton(
+                        label = "─",
+                        onClick = onMinimizeWindow,
+                    )
                 }
+                }
+            }
+            if (windowScope != null && !isFullscreen) {
+                with(windowScope) {
+                    WindowDraggableArea { topBarContent() }
+                }
+            } else {
+                topBarContent()
             }
         }
 
@@ -771,11 +781,30 @@ fun DesktopInbuiltPlayerScreen(
                 .fillMaxWidth()
                 .background(Color.Black),
         ) {
-            if (vlcReady && playerError == null) {
+            if (!mpvInitializing && mpvController != null && playerError == null) {
                 SwingPanel(
                     factory = { videoCanvas },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = if (fileLoaded) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier.size(1.dp).align(Alignment.TopStart)
+                    },
                 )
+            }
+
+            if (mpvInitializing || (!fileLoaded && playerError == null)) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = if (mpvInitializing) mpvStatusMessage else "Buffering video stream...",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
 
             if (playerError != null) {
@@ -790,9 +819,20 @@ fun DesktopInbuiltPlayerScreen(
                         style = MaterialTheme.typography.bodyLarge,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (!vlcReady) {
-                            WhiteButton(text = "Download VLC") {
-                                DesktopUpdateChecker.openUpdateUrl("https://www.videolan.org/vlc/")
+                        if (!mpvInitializing && mpvController == null) {
+                            WhiteButton(text = "Retry Setup") {
+                                mpvInitializing = true
+                                playerError = null
+                                scope.launch {
+                                    val controller = withContext(Dispatchers.IO) {
+                                        val api = MpvNativeLoader.ensureLoaded { status ->
+                                            mpvStatusMessage = status
+                                        }
+                                        api?.let { MpvPlayerController.create(it) }
+                                    }
+                                    mpvController = controller
+                                    mpvInitializing = false
+                                }
                             }
                         } else {
                             WhiteButton(text = "Switch Source") { activeDialog = PlayerDialogType.Sources }
@@ -902,7 +942,7 @@ fun DesktopInbuiltPlayerScreen(
                         onValueChangeFinished = {
                             if (totalTimeMs > 0) {
                                 val target = (seekSliderPos * totalTimeMs).toLong()
-                                mediaPlayer?.controls()?.setTime(target)
+                                mpvController?.seekToMs(target)
                                 currentTimeMs = target
                             }
                             isSeeking = false
@@ -934,6 +974,11 @@ fun DesktopInbuiltPlayerScreen(
                                     modifier = Modifier.size(14.dp),
                                     strokeWidth = 2.dp,
                                     color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "Buffering...",
+                                    color = Color.White.copy(alpha = 0.75f),
+                                    style = MaterialTheme.typography.labelSmall,
                                 )
                             }
                         }
@@ -974,7 +1019,7 @@ fun DesktopInbuiltPlayerScreen(
                                 label = if (isMuted || volume == 0) "🔇" else "🔊 $volume%",
                                 onClick = {
                                     isMuted = !isMuted
-                                    mediaPlayer?.audio()?.setVolume(if (isMuted) 0 else volume)
+                                    mpvController?.setVolume(if (isMuted) 0 else volume)
                                 },
                             )
                             Slider(
@@ -983,7 +1028,7 @@ fun DesktopInbuiltPlayerScreen(
                                     isMuted = false
                                     volume = (v * 100).toInt().coerceIn(0, 100)
                                     volumePref.set(volume)
-                                    mediaPlayer?.audio()?.setVolume(volume)
+                                    mpvController?.setVolume(volume)
                                 },
                                 modifier = Modifier.width(96.dp),
                                 colors = SliderDefaults.colors(
@@ -1151,12 +1196,12 @@ fun DesktopInbuiltPlayerScreen(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         audioTracks.forEach { track ->
                             FilterChip(
-                                selected = selectedAudioTrackId == track.id(),
+                                selected = selectedAudioTrackId == track.id,
                                 onClick = {
-                                    selectedAudioTrackId = track.id()
-                                    mediaPlayer?.audio()?.setTrack(track.id())
+                                    selectedAudioTrackId = track.id
+                                    mpvController?.setAudioTrack(track.id)
                                 },
-                                label = { Text(track.description() ?: "Track ${track.id()}") },
+                                label = { Text(track.displayName()) },
                             )
                         }
                     }
@@ -1211,30 +1256,32 @@ fun DesktopInbuiltPlayerScreen(
                         onClick = {
                             selectedSubtitleTrackId = -1
                             activeSubtitle = null
-                            mediaPlayer?.subpictures()?.setTrack(-1)
+                            mpvController?.setSubtitleTrack(-1)
                         },
                         label = { Text("Off") },
                     )
                     subtitleTracks.forEach { track ->
                         FilterChip(
-                            selected = selectedSubtitleTrackId == track.id(),
+                            selected = selectedSubtitleTrackId == track.id,
                             onClick = {
-                                selectedSubtitleTrackId = track.id()
-                                mediaPlayer?.subpictures()?.setTrack(track.id())
+                                selectedSubtitleTrackId = track.id
+                                mpvController?.setSubtitleTrack(track.id)
                             },
-                            label = { Text(track.description() ?: "Sub ${track.id()}") },
+                            label = { Text(track.displayName()) },
                         )
                     }
                     OutlinedButton(
                         onClick = {
                             val file = pickLocalSubtitleFile()
                             if (file != null) {
-                                val localSub = SubtitleFile(lang = file.name, url = file.absolutePath)
-                                if (currentSubtitles.none { it.url == localSub.url }) {
-                                    currentSubtitles = currentSubtitles + localSub
+                                scope.launch {
+                                    val localSub = newSubtitleFile(lang = file.name, url = file.absolutePath)
+                                    if (currentSubtitles.none { it.url == localSub.url }) {
+                                        currentSubtitles = currentSubtitles + localSub
+                                    }
+                                    activeSubtitle = localSub
+                                    mpvController?.addExternalSubtitle(file.absolutePath)
                                 }
-                                activeSubtitle = localSub
-                                mediaPlayer?.subpictures()?.setSubTitleFile(file)
                             }
                         },
                         shape = RoundedCornerShape(8.dp),
@@ -1251,12 +1298,7 @@ fun DesktopInbuiltPlayerScreen(
                                 selected = activeSubtitle?.url == sub.url,
                                 onClick = {
                                     activeSubtitle = sub
-                                    val localFile = File(sub.url)
-                                    if (localFile.isFile) {
-                                        mediaPlayer?.subpictures()?.setSubTitleFile(localFile)
-                                    } else {
-                                        mediaPlayer?.subpictures()?.setSubTitleUri(sub.url)
-                                    }
+                                    mpvController?.addExternalSubtitle(sub.url)
                                 },
                                 label = { Text(sub.lang) },
                             )
@@ -1349,7 +1391,7 @@ fun DesktopInbuiltPlayerScreen(
                                         downloadingSubUrl = item.downloadUrl
                                         DesktopSubtitleDownloader.downloadSubtitle(item)
                                             .onSuccess { srtFile ->
-                                                val subFile = SubtitleFile(
+                                                val subFile = newSubtitleFile(
                                                     lang = "${item.language} (${srtFile.name})",
                                                     url = srtFile.absolutePath,
                                                 )
@@ -1357,7 +1399,7 @@ fun DesktopInbuiltPlayerScreen(
                                                     currentSubtitles = currentSubtitles + subFile
                                                 }
                                                 activeSubtitle = subFile
-                                                mediaPlayer?.subpictures()?.setSubTitleFile(srtFile)
+                                                mpvController?.addExternalSubtitle(srtFile.absolutePath)
                                                 onlineSubStatus = "Applied: ${srtFile.name}"
                                             }
                                             .onFailure { err ->
@@ -1393,7 +1435,7 @@ fun DesktopInbuiltPlayerScreen(
                         onClick = {
                             playbackRate = rate
                             speedPref.set(rate)
-                            mediaPlayer?.controls()?.setRate(rate)
+                            mpvController?.setSpeed(rate)
                             activeDialog = PlayerDialogType.None
                         },
                         label = { Text("${rate}x") },

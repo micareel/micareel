@@ -18,7 +18,10 @@ kotlin {
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.nicehttp)
             implementation("de.femtopedia.dex2jar:dex-translator:2.4.38")
-            implementation("uk.co.caprica:vlcj:4.12.1")
+            implementation("net.java.dev.jna:jna:5.15.0")
+            implementation("net.java.dev.jna:jna-platform:5.15.0")
+            implementation("net.sf.sevenzipjbinding:sevenzipjbinding:16.02-2.01")
+            implementation("net.sf.sevenzipjbinding:sevenzipjbinding-all-platforms:16.02-2.01")
             implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.3.2")
             implementation(compose.desktop.currentOs) {
                 // compose.desktop.currentOs imports the wrong material 2, so we exclude it
@@ -33,6 +36,19 @@ kotlin {
 // java.lang.System::load has been called by org.jetbrains.skiko.LibraryLoader in an unnamed module
 tasks.withType<JavaExec> {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+val bundleMpvRuntime by tasks.registering(Exec::class) {
+    onlyIf { System.getProperty("os.name").lowercase().contains("win") }
+    commandLine(
+        "powershell",
+        "-ExecutionPolicy", "Bypass",
+        "-File", rootProject.file("scripts/bundle_libmpv.ps1").absolutePath,
+    )
+}
+
+tasks.matching { it.name == "createDistributable" || it.name == "run" }.configureEach {
+    dependsOn(bundleMpvRuntime)
 }
 
 compose.desktop {

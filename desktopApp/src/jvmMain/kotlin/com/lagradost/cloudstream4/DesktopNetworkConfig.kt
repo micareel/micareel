@@ -3,6 +3,7 @@ package com.lagradost.cloudstream4
 import com.lagradost.cloudstream3.UnsafeSSL
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.insecureApp
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
@@ -26,7 +27,7 @@ enum class DesktopDohProvider(
  * to help resolve ISP-blocked streaming domains on Windows 11.
  */
 object DesktopNetworkConfig {
-    private val dohPref = FilePreferenceStore().getString("desktop_doh_provider", DesktopDohProvider.None.name)
+    private val dohPref = FilePreferenceStore().getString("desktop_doh_provider", DesktopDohProvider.Cloudflare.name)
 
     fun currentProvider(): DesktopDohProvider =
         DesktopDohProvider.entries.firstOrNull { it.name == dohPref.get() } ?: DesktopDohProvider.None
@@ -42,8 +43,9 @@ object DesktopNetworkConfig {
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val request = chain.request()
                 var lastEx: IOException? = null

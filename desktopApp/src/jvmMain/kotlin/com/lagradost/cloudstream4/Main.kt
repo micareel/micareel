@@ -207,6 +207,9 @@ fun main(args: Array<String>) {
             }
         }
         var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+        LaunchedEffect(windowState.placement) {
+            setWindows11FullscreenBorder(window, windowState.placement == WindowPlacement.Fullscreen)
+        }
         LaunchedEffect(extensionsViewModel) {
             DesktopNetworkConfig.applyDoh()
             extensionsViewModel.onAction(ExtensionsAction.Init)
@@ -308,6 +311,8 @@ fun main(args: Array<String>) {
                         isFullscreen = isFullscreen,
                         isAlwaysOnTop = isPlayerAlwaysOnTop,
                         onToggleAlwaysOnTop = { isPlayerAlwaysOnTop = !isPlayerAlwaysOnTop },
+                        onMinimizeWindow = { isMinimizing = true },
+                        windowScope = this@Window,
                         onToggleFullscreen = {
                             windowState.placement = if (isFullscreen) {
                                 WindowPlacement.Floating

@@ -48,6 +48,7 @@ import com.mihon.common.preference.PreferenceData
 import com.mihon.presentation.settings.widget.SwitchPreferenceWidget
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
+import java.io.File
 
 @Composable
 internal fun <T> PreferenceData<T>.collectPreferenceState(): T {
@@ -70,6 +71,8 @@ fun DesktopSettingsScreen(
     val bottomTitle = appSettings.ui.bottomTitle.collectPreferenceState()
     val showAppUpdates = appSettings.updates.showAppUpdates.collectPreferenceState()
     var selectedDoh by remember { mutableStateOf(DesktopNetworkConfig.currentProvider()) }
+    val networkCachingPref = remember { FilePreferenceStore().getInt("desktop_player_network_caching_ms", 1500) }
+    var selectedCachingMs by remember { mutableStateOf(networkCachingPref.get()) }
     var customDownloaderPath by remember { mutableStateOf(DesktopDownloadLauncher.getCustomPath()) }
     var downloaderSavedMsg by remember { mutableStateOf<String?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -236,6 +239,33 @@ fun DesktopSettingsScreen(
                     )
                 }
             }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Player Stream Buffer (Network Caching)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    1500 to "1.5s (Fast)",
+                    3000 to "3s (Balanced)",
+                    6000 to "6s (High Buffer)",
+                ).forEach { (ms, label) ->
+                    FilterChip(
+                        selected = selectedCachingMs == ms,
+                        onClick = {
+                            selectedCachingMs = ms
+                            networkCachingPref.set(ms)
+                        },
+                        label = { Text(label) },
+                    )
+                }
+            }
         }
 
         SettingsSectionCard(title = "External Download Manager (IDM / FDM / Custom)") {
@@ -348,6 +378,16 @@ fun DesktopSettingsScreen(
                 }
                 OutlinedButton(
                     onClick = {
+                        val freedBytes = clearDesktopCaches()
+                        val mb = freedBytes / (1024.0 * 1024.0)
+                        backupStatusMsg = String.format("Cleared %.1f MB cache (ImageCache & Subtitles)", mb)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Clear Cache")
+                }
+                OutlinedButton(
+                    onClick = {
                         appSettings.ui.theme.set(CloudStreamThemeMode.Dark.name)
                         appSettings.ui.primaryColor.set(CloudStreamPrimaryColor.NORMAL.name)
                         appSettings.plugins.autoUpdate.set(true)
@@ -409,4 +449,25 @@ private fun CloudStreamThemeMode.displayLabel(): String = when (this) {
     CloudStreamThemeMode.AmoledLight -> "AMOLED Light"
     CloudStreamThemeMode.SilentBlue -> "Silent Blue"
     else -> name
+}
+
+private fun clearDesktopCaches(): Long {
+    val base = DesktopRepositoryManager.defaultDataDir()
+    val targets = listOf(
+        File(base, "ImageCache"),
+        File(base, "Subtitles"),
+    )
+    var freed = 0L
+    for (dir in targets) {
+        if (dir.exists()) {
+            dir.walkBottomUp().forEach { file ->
+                if (file.isFile) {
+                    val len = file.length()
+                    if (file.delete()) freed += len
+                }
+            }
+            dir.mkdirs()
+        }
+    }
+    return freed
 }

@@ -27,8 +27,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.lagradost.cloudstream4.compose.WhiteButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,6 +50,7 @@ import com.lagradost.cloudstream3.SearchResponse
 private enum class LibrarySection(val label: String) {
     Bookmarks("Bookmarks"),
     History("Watch History"),
+    Collections("Collections"),
 }
 
 @Composable
@@ -80,6 +83,11 @@ fun DesktopLibraryScreen(
                     selected = section == LibrarySection.History,
                     onClick = { section = LibrarySection.History },
                     label = { Text("◷ Watch History (${state.history.size})") },
+                )
+                FilterChip(
+                    selected = section == LibrarySection.Collections,
+                    onClick = { section = LibrarySection.Collections },
+                    label = { Text("▤ Collections (${state.collections.size})") },
                 )
             }
 
@@ -158,6 +166,103 @@ fun DesktopLibraryScreen(
                                 onOpen = { onOpenItem(entry.toSearchResponse(), entry.sourceId) },
                                 onRemove = { libraryStore.removeHistory(entry.url) },
                             )
+                        }
+                    }
+                }
+            }
+
+            LibrarySection.Collections -> {
+                val collectionNames = state.collections.keys.toList()
+                var selectedCollection by remember(collectionNames) {
+                    mutableStateOf(collectionNames.firstOrNull() ?: "Watchlist")
+                }
+                var newListName by remember { mutableStateOf("") }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = newListName,
+                        onValueChange = { newListName = it },
+                        placeholder = { Text("Create new list (e.g. Anime, Weekend)...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    WhiteButton(text = "+ Create") {
+                        if (newListName.isNotBlank()) {
+                            val created = newListName.trim()
+                            libraryStore.createCollection(created)
+                            selectedCollection = created
+                            newListName = ""
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    collectionNames.forEach { name ->
+                        val count = state.collections[name]?.size ?: 0
+                        FilterChip(
+                            selected = selectedCollection == name,
+                            onClick = { selectedCollection = name },
+                            label = { Text("$name ($count)") },
+                        )
+                    }
+                    if (selectedCollection !in listOf("Watchlist", "Favorites") && state.collections.containsKey(selectedCollection)) {
+                        TextButton(onClick = { libraryStore.deleteCollection(selectedCollection) }) {
+                            Text("Delete List", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+
+                val listItems = state.collections[selectedCollection].orEmpty()
+                if (listItems.isEmpty()) {
+                    EmptyLibraryCard(
+                        title = "$selectedCollection is Empty",
+                        subtitle = "Open any movie or series and click '+ List' to add it to $selectedCollection.",
+                    )
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 170.dp),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        items(listItems, key = { "${selectedCollection}_${it.url}" }) { entry ->
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                MediaPosterCard(
+                                    item = entry.toSearchResponse(),
+                                    onClick = { onOpenItem(entry.toSearchResponse(), entry.sourceId) },
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = entry.sourceName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = { libraryStore.removeFromCollection(selectedCollection, entry.url) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(24.dp),
+                                    ) {
+                                        Text("Remove", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

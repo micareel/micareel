@@ -43,6 +43,11 @@ data class WatchHistoryEntry(
 data class DesktopLibraryState(
     val bookmarks: List<SavedBookmark> = emptyList(),
     val history: List<WatchHistoryEntry> = emptyList(),
+    val watchedEpisodes: Set<String> = emptySet(),
+    val collections: Map<String, List<SavedBookmark>> = mapOf(
+        "Watchlist" to emptyList(),
+        "Favorites" to emptyList(),
+    ),
 )
 
 data class DesktopSearchResult(
@@ -157,7 +162,77 @@ class DesktopLibraryStore(
             watchedAt = System.currentTimeMillis(),
         )
         val updated = (listOf(entry) + current.history.filterNot { it.url == item.url }).take(100)
-        saveToDisk(current.copy(history = updated))
+        val updatedWatched = if (episodeIndex >= 0 && durationMs > 0L && positionMs >= (durationMs * 0.85f).toLong()) {
+            current.watchedEpisodes + episodeKey(item.url, episodeIndex)
+        } else {
+            current.watchedEpisodes
+        }
+        saveToDisk(current.copy(history = updated, watchedEpisodes = updatedWatched))
+    }
+
+    private fun episodeKey(seriesUrl: String, episodeIndex: Int): String = "$seriesUrl#ep$episodeIndex"
+
+    fun isEpisodeWatched(seriesUrl: String, episodeIndex: Int): Boolean =
+        episodeKey(seriesUrl, episodeIndex) in _state.value.watchedEpisodes
+
+    fun toggleEpisodeWatched(seriesUrl: String, episodeIndex: Int) {
+        if (episodeIndex < 0) return
+        val current = _state.value
+        val key = episodeKey(seriesUrl, episodeIndex)
+        val updated = if (key in current.watchedEpisodes) {
+            current.watchedEpisodes - key
+        } else {
+            current.watchedEpisodes + key
+        }
+        saveToDisk(current.copy(watchedEpisodes = updated))
+    }
+
+    fun createCollection(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        val current = _state.value
+        if (current.collections.containsKey(trimmed)) return
+        saveToDisk(current.copy(collections = current.collections + (trimmed to emptyList())))
+    }
+
+    fun deleteCollection(name: String) {
+        val current = _state.value
+        if (!current.collections.containsKey(name)) return
+        saveToDisk(current.copy(collections = current.collections - name))
+    }
+
+    fun isInCollection(collectionName: String, url: String): Boolean =
+        _state.value.collections[collectionName]?.any { it.url == url } == true
+
+    fun toggleInCollection(collectionName: String, item: SearchResponse, source: DesktopSource) {
+        val current = _state.value
+        val existing = current.collections[collectionName].orEmpty()
+        val updatedList = if (existing.any { it.url == item.url }) {
+            existing.filterNot { it.url == item.url }
+        } else {
+            listOf(
+                SavedBookmark(
+                    url = item.url,
+                    name = item.name,
+                    posterUrl = item.posterUrl,
+                    apiName = item.apiName,
+                    typeName = item.type?.name,
+                    sourceId = source.id,
+                    sourceName = source.displayName,
+                ),
+            ) + existing
+        }
+        saveToDisk(current.copy(collections = current.collections + (collectionName to updatedList)))
+    }
+
+    fun removeFromCollection(collectionName: String, url: String) {
+        val current = _state.value
+        val existing = current.collections[collectionName] ?: return
+        saveToDisk(
+            current.copy(
+                collections = current.collections + (collectionName to existing.filterNot { it.url == url }),
+            ),
+        )
     }
 
     fun getSavedPositionMs(url: String, episodeIndex: Int): Long {

@@ -9,9 +9,11 @@ import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.metaproviders.TmdbProvider
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream4.viewmodels.Plugin
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -66,6 +68,11 @@ class DesktopMediaRepository {
 
     private val cachedHomeRows = ConcurrentHashMap<String, List<HomePageList>>()
     private val homePageBySource = ConcurrentHashMap<String, Int>()
+    private val sectionPageByKey = ConcurrentHashMap<String, Int>()
+    private val sectionMainPageByKey = ConcurrentHashMap<String, com.lagradost.cloudstream3.MainPageData>()
+    private val cachedDetails = ConcurrentHashMap<String, LoadResponse>()
+    private val inFlightDetails = ConcurrentHashMap<String, Deferred<LoadResponse?>>()
+    private val cachedFallbackRecs = ConcurrentHashMap<String, List<SearchResponse>>()
 
     fun availableSources(downloadedPlugins: List<Plugin>): List<DesktopSource> {
         val pluginSources = downloadedPlugins
@@ -103,6 +110,8 @@ class DesktopMediaRepository {
             val rows = fetchHomePage(source, page = 1)
             cachedHomeRows[source.id] = rows
             homePageBySource[source.id] = 1
+            sectionPageByKey.keys.removeAll { it.startsWith("${source.id}|") }
+            sectionMainPageByKey.keys.removeAll { it.startsWith("${source.id}|") }
             rows
         }
 
@@ -139,46 +148,125 @@ class DesktopMediaRepository {
         LoadMoreResult(rows = merged, addedCount = addedCount, page = nextPage)
     }
 
-    private suspend fun fetchHomePage(source: DesktopSource, page: Int): List<HomePageList> {
+    suspend fun loadMoreForSection(
+        source: DesktopSource,
+        sectionName: String,
+    ): LoadMoreResult = withContext(Dispatchers.IO) {
+        val secKey = "${source.id}|${sectionName.lowercase()}"
+        val nextPage = (sectionPageByKey[secKey] ?: homePageBySource[source.id] ?: 1) + 1
         val providers = resolveProviders(source)
-        val collected = mutableListOf<HomePageList>()
-        var lastError: Throwable? = null
+        val incomingForSection = mutableListOf<SearchResponse>()
 
+        val recordedPageData = sectionMainPageByKey[secKey]
         for (api in providers) {
             if (!api.hasMainPage || api.mainPage.isEmpty()) continue
-            for (pageData in api.mainPage.take(4)) {
-                try {
-                    val request = MainPageRequest(
-                        name = pageData.name,
-                        data = pageData.data,
-                        horizontalImages = pageData.horizontalImages,
-                    )
-                    val items = retryTransientNetwork {
-                        api.getMainPage(page, request)?.items.orEmpty()
-                    }
-                    collected.addAll(items.filter { it.list.isNotEmpty() })
-                } catch (t: IllegalArgumentException) {
-                    if (!pageData.data.startsWith("http") && api.mainUrl.startsWith("http")) {
-                        runCatching {
-                            val fixedUrl = "${api.mainUrl.trimEnd('/')}/${pageData.data.trimStart('/')}"
-                            val retryReq = MainPageRequest(pageData.name, fixedUrl, pageData.horizontalImages)
-                            api.getMainPage(page, retryReq)?.items.orEmpty()
-                        }.onSuccess { retryItems ->
-                            collected.addAll(retryItems.filter { it.list.isNotEmpty() })
-                        }.onFailure { lastError = it }
-                    } else {
-                        lastError = t
-                    }
-                } catch (t: Throwable) {
-                    lastError = t
-                }
+            val targetPageData = recordedPageData
+                ?: api.mainPage.firstOrNull { it.name.equals(sectionName, ignoreCase = true) }
+            if (targetPageData != null) {
+                val items = fetchSingleMainPage(api, targetPageData, nextPage).getOrElse { emptyList() }
+                val matched = items.filter { it.name.equals(sectionName, ignoreCase = true) }
+                val toAdd = if (matched.isNotEmpty()) matched else items
+                toAdd.forEach { incomingForSection.addAll(it.list) }
             }
         }
 
-        if (collected.isEmpty() && lastError != null) {
-            throw lastError
+        if (incomingForSection.isEmpty()) {
+            val fallbackAll = fetchHomePage(source, page = nextPage)
+            fallbackAll.firstOrNull { it.name.equals(sectionName, ignoreCase = true) }
+                ?.let { incomingForSection.addAll(it.list) }
         }
-        return collected
+
+        val existing = cachedHomeRows[source.id].orEmpty()
+        var addedCount = 0
+        val updatedRows = existing.map { section ->
+            if (!section.name.equals(sectionName, ignoreCase = true)) {
+                section
+            } else {
+                val combined = section.list.toMutableList()
+                val seenUrls = combined.mapTo(HashSet()) { it.url }
+                incomingForSection.forEach { item ->
+                    if (seenUrls.add(item.url)) {
+                        combined.add(item)
+                        addedCount++
+                    }
+                }
+                HomePageList(name = section.name, list = combined)
+            }
+        }
+
+        cachedHomeRows[source.id] = updatedRows
+        sectionPageByKey[secKey] = nextPage
+        LoadMoreResult(rows = updatedRows, addedCount = addedCount, page = nextPage)
+    }
+
+    private suspend fun fetchSingleMainPage(
+        api: MainAPI,
+        pageData: com.lagradost.cloudstream3.MainPageData,
+        page: Int,
+    ): Result<List<HomePageList>> = runCatching {
+        val request = MainPageRequest(
+            name = pageData.name,
+            data = pageData.data,
+            horizontalImages = pageData.horizontalImages,
+        )
+        try {
+            retryTransientNetwork {
+                api.getMainPage(page, request)?.items.orEmpty()
+            }
+        } catch (t: IllegalArgumentException) {
+            if (!pageData.data.startsWith("http") && api.mainUrl.startsWith("http")) {
+                val fixedUrl = "${api.mainUrl.trimEnd('/')}/${pageData.data.trimStart('/')}"
+                val retryReq = MainPageRequest(pageData.name, fixedUrl, pageData.horizontalImages)
+                retryTransientNetwork {
+                    api.getMainPage(page, retryReq)?.items.orEmpty()
+                }
+            } else {
+                throw t
+            }
+        }
+    }
+
+    private suspend fun fetchHomePage(source: DesktopSource, page: Int): List<HomePageList> {
+        val providers = resolveProviders(source)
+        val collected = Collections.synchronizedList(mutableListOf<HomePageList>())
+        var lastError: Throwable? = null
+
+        val completed = withTimeoutOrNull(22_000L) {
+            val job = extractionScope.launch {
+                for (api in providers) {
+                    if (!api.hasMainPage || api.mainPage.isEmpty()) continue
+                    coroutineScope {
+                        api.mainPage.take(4).map { pageData ->
+                            async {
+                                fetchSingleMainPage(api, pageData, page)
+                                    .onSuccess { items ->
+                                        val nonEmpty = items.filter { it.list.isNotEmpty() }
+                                        nonEmpty.forEach { item ->
+                                            sectionMainPageByKey["${source.id}|${item.name.lowercase()}"] = pageData
+                                        }
+                                        collected.addAll(nonEmpty)
+                                    }
+                                    .onFailure { lastError = it }
+                            }
+                        }.awaitAll()
+                    }
+                }
+            }
+            try {
+                job.join()
+                true
+            } finally {
+                if (job.isActive) job.cancel()
+            }
+        }
+
+        if (collected.isEmpty()) {
+            if (completed == null) {
+                throw IllegalStateException("Loading ${source.displayName} timed out (22s). Try Refresh or enable Cloudflare DoH in Settings.")
+            }
+            lastError?.let { throw it }
+        }
+        return collected.toList()
     }
 
     suspend fun search(source: DesktopSource, query: String): List<SearchResponse> = withContext(Dispatchers.IO) {
@@ -234,19 +322,60 @@ class DesktopMediaRepository {
         }.awaitAll().flatten()
     }
 
+    fun getCachedDetails(source: DesktopSource, url: String): LoadResponse? =
+        cachedDetails["${source.id}|$url"]
+
+    suspend fun prefetchDetails(source: DesktopSource, url: String) {
+        val cacheKey = "${source.id}|$url"
+        if (cachedDetails.containsKey(cacheKey) || inFlightDetails.containsKey(cacheKey)) return
+        runCatching { loadDetails(source, url) }
+    }
+
     suspend fun loadDetails(source: DesktopSource, url: String): LoadResponse? = withContext(Dispatchers.IO) {
-        val providers = resolveProviders(source)
-        var lastError: Throwable? = null
-        for (api in providers) {
-            try {
-                val result = retryTransientNetwork { api.load(url) }
-                if (result != null) return@withContext result
-            } catch (t: Throwable) {
-                lastError = t
+        val cacheKey = "${source.id}|$url"
+        cachedDetails[cacheKey]?.let { return@withContext it }
+
+        inFlightDetails[cacheKey]?.let { existing ->
+            runCatching { existing.await() }.getOrNull()?.let { return@withContext it }
+        }
+
+        val deferred = extractionScope.async {
+            val providers = resolveProviders(source)
+            var lastError: Throwable? = null
+            for (api in providers) {
+                try {
+                    val result = api.load(url)
+                    if (result != null) {
+                        if (cachedDetails.size > 100) cachedDetails.clear()
+                        cachedDetails[cacheKey] = result
+                        return@async result
+                    }
+                } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException) throw t
+                    lastError = t
+                }
+            }
+            lastError?.let { throw it }
+            null
+        }
+        val prev = inFlightDetails.putIfAbsent(cacheKey, deferred)
+        val active = prev ?: deferred
+        if (prev != null) deferred.cancel()
+        try {
+            val completed = withTimeoutOrNull(30_000L) {
+                active.await()
+            }
+            if (completed == null && !active.isCompleted) {
+                active.cancel()
+                inFlightDetails.remove(cacheKey, active)
+                throw IllegalStateException("Loading details timed out (30s). Tap Retry or try enabling Cloudflare DoH in Settings.")
+            }
+            completed
+        } finally {
+            if (prev == null) {
+                inFlightDetails.remove(cacheKey, deferred)
             }
         }
-        lastError?.let { throw it }
-        null
     }
 
     suspend fun loadTmdbFallbackRecommendations(title: String): List<SearchResponse> = withContext(Dispatchers.IO) {
@@ -255,9 +384,14 @@ class DesktopMediaRepository {
             .replace(Regex("\\s+"), " ")
             .trim()
         if (cleanTitle.isBlank()) return@withContext emptyList()
+        val cacheKey = cleanTitle.lowercase()
+        cachedFallbackRecs[cacheKey]?.let { return@withContext it }
         runCatching {
             val match = tmdbProvider.search(cleanTitle)?.firstOrNull() ?: return@runCatching emptyList()
-            tmdbProvider.load(match.url)?.recommendations.orEmpty()
+            val recs = tmdbProvider.load(match.url)?.recommendations.orEmpty()
+            if (cachedFallbackRecs.size > 100) cachedFallbackRecs.clear()
+            cachedFallbackRecs[cacheKey] = recs
+            recs
         }.getOrElse { emptyList() }
     }
 
@@ -266,30 +400,59 @@ class DesktopMediaRepository {
         val subtitles: List<SubtitleFile>,
     )
 
-    suspend fun loadLinks(source: DesktopSource, data: String): ExtractedMediaLinks = withContext(Dispatchers.IO) {
-        val providers = resolveProviders(source)
+    private val extractionScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+    )
+
+    suspend fun loadLinks(source: DesktopSource, data: String): ExtractedMediaLinks {
+        if (source is DesktopSource.Tmdb) {
+            throw IllegalStateException(
+                "TMDB is a metadata catalog and does not host playable video streams. Search this title in Search to stream from an installed extension."
+            )
+        }
+        val providers = withContext(Dispatchers.IO) { resolveProviders(source) }
         val links = Collections.synchronizedList(mutableListOf<ExtractorLink>())
         val subtitles = Collections.synchronizedList(mutableListOf<SubtitleFile>())
         var lastError: Throwable? = null
 
         for (api in providers) {
-            try {
-                retryTransientNetwork {
-                    api.loadLinks(
-                        data = data,
-                        isCasting = false,
-                        subtitleCallback = { sub -> subtitles.add(sub) },
-                        callback = { link -> links.add(link) },
-                    )
+            val providerJob = extractionScope.launch {
+                try {
+                    retryTransientNetwork {
+                        api.loadLinks(
+                            data = data,
+                            isCasting = false,
+                            subtitleCallback = { sub -> subtitles.add(sub) },
+                            callback = { link -> links.add(link) },
+                        )
+                    }
+                } catch (t: Throwable) {
+                    if (t !is kotlinx.coroutines.CancellationException) {
+                        lastError = t
+                    }
                 }
-                if (links.isNotEmpty()) break
-            } catch (t: Throwable) {
-                lastError = t
             }
+            try {
+                val completed = withTimeoutOrNull(18_000L) {
+                    providerJob.join()
+                    true
+                }
+                if (completed == null) {
+                    providerJob.cancel()
+                    if (links.isEmpty()) {
+                        lastError = IllegalStateException("Stream extraction timed out (18s). Try another source or Retry.")
+                    }
+                }
+            } finally {
+                if (providerJob.isActive) {
+                    providerJob.cancel()
+                }
+            }
+            if (links.isNotEmpty()) break
         }
 
         if (links.isEmpty() && lastError != null) {
-            throw lastError
+            throw lastError!!
         }
 
         val sortedLinks = links
@@ -297,7 +460,7 @@ class DesktopMediaRepository {
             .sortedByDescending { it.quality }
         val uniqueSubs = subtitles.distinctBy { it.url }
 
-        ExtractedMediaLinks(links = sortedLinks, subtitles = uniqueSubs)
+        return ExtractedMediaLinks(links = sortedLinks, subtitles = uniqueSubs)
     }
 
     private suspend fun <T> retryTransientNetwork(

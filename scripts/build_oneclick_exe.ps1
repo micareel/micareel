@@ -10,11 +10,14 @@ if (-not $env:JAVA_HOME) {
     }
 }
 
-Write-Host "[1/2] Building MicaReel distributable app..."
+Write-Host "[1/3] Building MicaReel distributable app..."
 & .\gradlew.bat :desktopApp:createDistributable --no-daemon
 if ($LASTEXITCODE -ne 0) {
     throw "Gradle createDistributable failed with exit code $LASTEXITCODE"
 }
+
+Write-Host "[2/3] Bundling native libmpv (FFmpeg + D3D11) playback runtime..."
+& powershell -ExecutionPolicy Bypass -File "$PSScriptRoot\bundle_libmpv.ps1"
 
 $iscc = Get-Command "iscc.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
 if (-not $iscc) {

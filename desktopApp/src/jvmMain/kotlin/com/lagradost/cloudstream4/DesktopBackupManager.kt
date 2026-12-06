@@ -11,7 +11,7 @@ object DesktopBackupManager {
     private val backupFileNames = listOf(
         "settings.properties",
         "repositories.json",
-        "desktop_library.json",
+        "library.json",
     )
 
     fun pickExportFile(): File? = runCatching {

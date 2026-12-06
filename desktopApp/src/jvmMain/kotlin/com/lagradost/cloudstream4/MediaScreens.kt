@@ -52,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -89,6 +90,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream4.compose.WhiteButton
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -118,13 +120,18 @@ fun DesktopHomeScreen(
     var rows by remember { mutableStateOf<List<HomePageList>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
+    var loadingSectionName by remember { mutableStateOf<String?>(null) }
     var loadMoreStatus by remember { mutableStateOf<String?>(null) }
+    var sectionStatuses by remember(selectedSource?.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var expandedSections by remember(selectedSource?.id) { mutableStateOf<Set<String>>(emptySet()) }
     var error by remember { mutableStateOf<String?>(null) }
+    var loadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val libraryState by libraryStore.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     fun load(source: DesktopSource, forceRefresh: Boolean = false) {
-        scope.launch {
+        loadJob?.cancel()
+        loadJob = scope.launch {
             loadMoreStatus = null
             if (!forceRefresh) {
                 repository.getCachedHomeRows(source.id)?.let { cached ->
@@ -139,7 +146,10 @@ fun DesktopHomeScreen(
             if (forceRefresh) rows = emptyList()
             runCatching { repository.loadHomeRows(source, forceRefresh = forceRefresh) }
                 .onSuccess { rows = it }
-                .onFailure { error = it.message ?: "Failed to load catalog" }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    error = it.message ?: "Failed to load catalog"
+                }
             loading = false
         }
     }
@@ -153,7 +163,7 @@ fun DesktopHomeScreen(
                 .onSuccess { res ->
                     rows = res.rows
                     loadMoreStatus = if (res.addedCount > 0) {
-                        "Loaded +${res.addedCount} new items (Page ${res.page})"
+                        "Loaded +${res.addedCount} new items (Page ${res.page}) — added to rows above (click Expand Grid to view all)"
                     } else {
                         "No additional items returned on Page ${res.page}"
                     }
@@ -162,6 +172,27 @@ fun DesktopHomeScreen(
                     loadMoreStatus = "Load more failed: ${err.message ?: "Unknown error"}"
                 }
             loadingMore = false
+        }
+    }
+
+    fun loadSectionMore(source: DesktopSource, sectionName: String) {
+        if (loadingSectionName != null || loadingMore) return
+        scope.launch {
+            loadingSectionName = sectionName
+            runCatching { repository.loadMoreForSection(source, sectionName) }
+                .onSuccess { res ->
+                    rows = res.rows
+                    val msg = if (res.addedCount > 0) {
+                        "+${res.addedCount} new items (Page ${res.page})"
+                    } else {
+                        "No more items on Page ${res.page}"
+                    }
+                    sectionStatuses = sectionStatuses + (sectionName to msg)
+                }
+                .onFailure { err ->
+                    sectionStatuses = sectionStatuses + (sectionName to "Load failed: ${err.message ?: "Network error"}")
+                }
+            loadingSectionName = null
         }
     }
 
@@ -348,34 +379,108 @@ fun DesktopHomeScreen(
                                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Text(
-                                        text = section.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
                                     val uniqueSectionItems = remember(section.list) {
                                         section.list.distinctBy { it.url }
                                     }
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    val isExpanded = section.name in expandedSections
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        items(uniqueSectionItems, key = { "${section.name}_${it.url}" }) { item ->
-                                            MediaPosterCard(
-                                                item = item,
-                                                onClick = { onOpenDetails(item, selectedSource.id) },
-                                                modifier = Modifier.width(156.dp),
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Text(
+                                                text = section.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                            ) {
+                                                Text(
+                                                    text = "${uniqueSectionItems.size} items",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                expandedSections = if (isExpanded) {
+                                                    expandedSections - section.name
+                                                } else {
+                                                    expandedSections + section.name
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(30.dp),
+                                        ) {
+                                            Text(
+                                                text = if (isExpanded) "Row View" else "Expand Grid ⊞",
+                                                style = MaterialTheme.typography.labelMedium,
                                             )
                                         }
-                                        item(key = "${section.name}_load_more") {
-                                            OutlinedButton(
-                                                onClick = { loadMore(selectedSource) },
-                                                enabled = !loadingMore,
-                                                shape = RoundedCornerShape(10.dp),
-                                            ) {
-                                                Text(if (loadingMore) "..." else "+ More →")
+                                    }
+                                    if (isExpanded) {
+                                        @OptIn(ExperimentalLayoutApi::class)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                                        ) {
+                                            uniqueSectionItems.forEach { item ->
+                                                MediaPosterCard(
+                                                    item = item,
+                                                    onClick = { onOpenDetails(item, selectedSource.id) },
+                                                    modifier = Modifier.width(156.dp),
+                                                    onHoverPrefetch = { repository.prefetchDetails(selectedSource, item.url) },
+                                                )
                                             }
+                                        }
+                                    } else {
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            items(uniqueSectionItems, key = { "${section.name}_${it.url}" }) { item ->
+                                                MediaPosterCard(
+                                                    item = item,
+                                                    onClick = { onOpenDetails(item, selectedSource.id) },
+                                                    modifier = Modifier.width(156.dp),
+                                                    onHoverPrefetch = { repository.prefetchDetails(selectedSource, item.url) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    // Per-section Load More at the bottom of the section
+                                    val isThisSectionLoading = loadingSectionName == section.name
+                                    val secStatus = sectionStatuses[section.name]
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = secStatus.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        OutlinedButton(
+                                            onClick = { loadSectionMore(selectedSource, section.name) },
+                                            enabled = loadingSectionName == null && !loadingMore,
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        ) {
+                                            Text(
+                                                text = if (isThisSectionLoading) "Loading more..." else "+ Load More",
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
                                         }
                                     }
                                 }
@@ -958,8 +1063,10 @@ fun DesktopMediaDetailsView(
     val isBookmarked = remember(libraryState.bookmarks, selectedItem.url) {
         libraryState.bookmarks.any { it.url == selectedItem.url }
     }
-    var details by remember(selectedItem.url) { mutableStateOf<LoadResponse?>(null) }
-    var loading by remember(selectedItem.url) { mutableStateOf(true) }
+    var details by remember(selectedItem.url) {
+        mutableStateOf(repository.getCachedDetails(selectedSource, selectedItem.url))
+    }
+    var loading by remember(selectedItem.url) { mutableStateOf(details == null) }
     var error by remember(selectedItem.url) { mutableStateOf<String?>(null) }
     var streamTargetTitle by remember(selectedItem.url) { mutableStateOf<String?>(null) }
     var streamTargetData by remember(selectedItem.url) { mutableStateOf<String?>(null) }
@@ -976,13 +1083,18 @@ fun DesktopMediaDetailsView(
             error = null
             runCatching { repository.loadDetails(selectedSource, selectedItem.url) }
                 .onSuccess { details = it }
-                .onFailure { error = it.message ?: "Failed to load details" }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    error = it.message ?: "Failed to load details"
+                }
             loading = false
         }
     }
 
     LaunchedEffect(selectedItem.url) {
-        fetch()
+        if (details == null) {
+            fetch()
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -1006,7 +1118,64 @@ fun DesktopMediaDetailsView(
         }
 
         when {
-            loading -> CenteredLoader("Loading media details...")
+            loading -> Column(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        AsyncImage(
+                            model = selectedItem.posterUrl,
+                            contentDescription = selectedItem.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(170.dp)
+                                .aspectRatio(2f / 3f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = selectedItem.name,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            selectedItem.type?.name?.let { typeName ->
+                                Text(
+                                    text = typeName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            androidx.compose.material3.LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(0.6f),
+                            )
+                            Text(
+                                text = "Loading episodes & stream info...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedButton(
+                                onClick = { libraryStore.toggleBookmark(selectedItem, selectedSource) },
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text(if (isBookmarked) "★ Bookmarked" else "☆ Bookmark")
+                            }
+                        }
+                    }
+                }
+            }
             error != null || details == null -> CenteredError(
                 message = error ?: "Details unavailable for this item.",
                 onRetry = ::fetch,
@@ -1028,16 +1197,24 @@ fun DesktopMediaDetailsView(
                     tvResponse?.episodes?.filter { (it.season ?: 1) == selectedSeason }.orEmpty()
                 }
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                val directRecs = loaded.recommendations.orEmpty()
+                var fallbackRecs by remember(loaded.url) { mutableStateOf<List<SearchResponse>>(emptyList()) }
+                LaunchedEffect(loaded.url, directRecs.size) {
+                    if (directRecs.isEmpty() && selectedSource !is DesktopSource.Tmdb) {
+                        fallbackRecs = repository.loadTmdbFallbackRecommendations(loaded.name)
+                    }
+                }
+                val shownRecs = if (directRecs.isNotEmpty()) directRecs else fallbackRecs
+                val isFallbackRecs = directRecs.isEmpty() && fallbackRecs.isNotEmpty()
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    // Hero summary card
-                    Card(
+                    item(key = "details_hero") {
+                        // Hero summary card
+                        Card(
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
@@ -1110,6 +1287,40 @@ fun DesktopMediaDetailsView(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    if (tvResponse != null && tvResponse.episodes.isNotEmpty()) {
+                                        val lastHistory = libraryState.history.firstOrNull { it.url == loaded.url }
+                                        val resumeIndex = when {
+                                            lastHistory != null && lastHistory.episodeIndex in tvResponse.episodes.indices -> {
+                                                val isFinished = libraryStore.isEpisodeWatched(loaded.url, lastHistory.episodeIndex)
+                                                if (isFinished && lastHistory.episodeIndex + 1 < tvResponse.episodes.size) {
+                                                    lastHistory.episodeIndex + 1
+                                                } else {
+                                                    lastHistory.episodeIndex
+                                                }
+                                            }
+                                            else -> 0
+                                        }
+                                        val resumeEp = tvResponse.episodes[resumeIndex]
+                                        val resumeLabel = buildString {
+                                            append(if (lastHistory != null) "▶ Resume " else "▶ Watch ")
+                                            resumeEp.season?.let { append("S$it") }
+                                            append("E${resumeEp.episode ?: (resumeIndex + 1)}")
+                                        }
+                                        WhiteButton(text = resumeLabel) {
+                                            streamDialogMode = StreamDialogMode.Play
+                                            autoLaunchInbuilt = true
+                                            streamTargetTitle = buildString {
+                                                append(loaded.name)
+                                                resumeEp.season?.let { append(" • S$it") }
+                                                resumeEp.episode?.let { append("E$it") }
+                                                resumeEp.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                            }
+                                            streamTargetData = resumeEp.data
+                                            streamTargetSeriesName = loaded.name
+                                            streamTargetEpisodes = tvResponse.episodes
+                                            streamTargetEpisodeIndex = resumeIndex
+                                        }
+                                    }
                                     if (loaded is MovieLoadResponse && loaded.dataUrl.isNotBlank()) {
                                         var movieMenuExpanded by remember { mutableStateOf(false) }
                                         WhiteButton(text = "▶ Watch Movie") {
@@ -1193,42 +1404,26 @@ fun DesktopMediaDetailsView(
                                     ) {
                                         Text(if (isBookmarked) "★ Bookmarked" else "☆ Bookmark")
                                     }
-                                }
-                            }
-                        }
-                    }
-
-                    // Cast
-                    loaded.actors?.takeIf { it.isNotEmpty() }?.let { cast ->
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                text = "Cast",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(cast.take(15), key = { "${it.actor.name}_${it.roleString}" }) { actorData ->
-                                    Surface(
-                                        onClick = { onSearchActor(actorData.actor.name) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-                                    ) {
-                                        Column(modifier = Modifier.width(140.dp).padding(10.dp)) {
-                                            Text(
-                                                text = actorData.actor.name,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            actorData.roleString?.takeIf { it.isNotBlank() }?.let { role ->
-                                                Text(
-                                                    text = role,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
+                                    var collectionsMenuExpanded by remember { mutableStateOf(false) }
+                                    Box {
+                                        OutlinedButton(
+                                            onClick = { collectionsMenuExpanded = true },
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Text("+ List")
+                                        }
+                                        DropdownMenu(
+                                            expanded = collectionsMenuExpanded,
+                                            onDismissRequest = { collectionsMenuExpanded = false },
+                                        ) {
+                                            libraryState.collections.keys.forEach { colName ->
+                                                val inCol = libraryState.collections[colName]?.any { it.url == selectedItem.url } == true
+                                                DropdownMenuItem(
+                                                    text = { Text(if (inCol) "✓ $colName" else colName) },
+                                                    onClick = {
+                                                        libraryStore.toggleInCollection(colName, selectedItem, selectedSource)
+                                                        collectionsMenuExpanded = false
+                                                    },
                                                 )
                                             }
                                         }
@@ -1237,104 +1432,150 @@ fun DesktopMediaDetailsView(
                             }
                         }
                     }
+                    }
 
-                    // Seasons & Episodes
+                    // Cast
+                    loaded.actors?.takeIf { it.isNotEmpty() }?.let { cast ->
+                        item(key = "details_cast") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Cast",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(cast.take(15), key = { "${it.actor.name}_${it.roleString}" }) { actorData ->
+                                        Surface(
+                                            onClick = { onSearchActor(actorData.actor.name) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainer,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+                                        ) {
+                                            Column(modifier = Modifier.width(140.dp).padding(10.dp)) {
+                                                Text(
+                                                    text = actorData.actor.name,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                actorData.roleString?.takeIf { it.isNotBlank() }?.let { role ->
+                                                    Text(
+                                                        text = role,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Seasons & Episodes (virtualized for 60fps even on 500+ episode series)
                     if (tvResponse != null && seasons.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                text = "Episodes",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
+                        item(key = "details_episodes_header") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Episodes",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(seasons, key = { it }) { seasonNum ->
+                                        FilterChip(
+                                            selected = selectedSeason == seasonNum,
+                                            onClick = { selectedSeason = seasonNum },
+                                            label = { Text("Season $seasonNum") },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        val uniqueSeasonEpisodes = seasonEpisodes.distinctBy { it.data }
+                        items(uniqueSeasonEpisodes, key = { "ep_${it.data}" }) { ep ->
+                            val globalEpIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
+                            val epWatched = globalEpIndex >= 0 &&
+                                "${loaded.url}#ep$globalEpIndex" in libraryState.watchedEpisodes
+                            EpisodeRowCard(
+                                episode = ep,
+                                isWatched = epWatched,
+                                onToggleWatched = {
+                                    if (globalEpIndex >= 0) {
+                                        libraryStore.toggleEpisodeWatched(loaded.url, globalEpIndex)
+                                    }
+                                },
+                                onPlay = {
+                                    streamDialogMode = StreamDialogMode.Play
+                                    autoLaunchInbuilt = true
+                                    streamTargetTitle = buildString {
+                                        append(loaded.name)
+                                        ep.season?.let { append(" • S$it") }
+                                        ep.episode?.let { append("E$it") }
+                                        ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                    }
+                                    streamTargetData = ep.data
+                                    streamTargetSeriesName = loaded.name
+                                    streamTargetEpisodes = tvResponse.episodes
+                                    streamTargetEpisodeIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
+                                },
+                                onPlayWith = {
+                                    streamDialogMode = StreamDialogMode.Play
+                                    autoLaunchInbuilt = false
+                                    streamTargetTitle = buildString {
+                                        append(loaded.name)
+                                        ep.season?.let { append(" • S$it") }
+                                        ep.episode?.let { append("E$it") }
+                                        ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                    }
+                                    streamTargetData = ep.data
+                                    streamTargetSeriesName = loaded.name
+                                    streamTargetEpisodes = tvResponse.episodes
+                                    streamTargetEpisodeIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
+                                },
+                                onDownload = {
+                                    streamDialogMode = StreamDialogMode.Download
+                                    autoLaunchInbuilt = false
+                                    streamTargetTitle = buildString {
+                                        append(loaded.name)
+                                        ep.season?.let { append(" • S$it") }
+                                        ep.episode?.let { append("E$it") }
+                                    }
+                                    streamTargetData = ep.data
+                                    streamTargetSeriesName = loaded.name
+                                    streamTargetEpisodes = tvResponse.episodes
+                                    streamTargetEpisodeIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
+                                },
                             )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(seasons, key = { it }) { seasonNum ->
-                                    FilterChip(
-                                        selected = selectedSeason == seasonNum,
-                                        onClick = { selectedSeason = seasonNum },
-                                        label = { Text("Season $seasonNum") },
-                                    )
-                                }
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                seasonEpisodes.forEach { ep ->
-                                    EpisodeRowCard(
-                                        episode = ep,
-                                        onPlay = {
-                                            streamDialogMode = StreamDialogMode.Play
-                                            autoLaunchInbuilt = true
-                                            streamTargetTitle = buildString {
-                                                append(loaded.name)
-                                                ep.season?.let { append(" • S$it") }
-                                                ep.episode?.let { append("E$it") }
-                                                ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
-                                            }
-                                            streamTargetData = ep.data
-                                            streamTargetSeriesName = loaded.name
-                                            streamTargetEpisodes = tvResponse.episodes
-                                            streamTargetEpisodeIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
-                                        },
-                                        onPlayWith = {
-                                            streamDialogMode = StreamDialogMode.Play
-                                            autoLaunchInbuilt = false
-                                            streamTargetTitle = buildString {
-                                                append(loaded.name)
-                                                ep.season?.let { append(" • S$it") }
-                                                ep.episode?.let { append("E$it") }
-                                                ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
-                                            }
-                                            streamTargetData = ep.data
-                                            streamTargetSeriesName = loaded.name
-                                            streamTargetEpisodes = tvResponse.episodes
-                                            streamTargetEpisodeIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
-                                        },
-                                        onDownload = {
-                                            streamDialogMode = StreamDialogMode.Download
-                                            autoLaunchInbuilt = false
-                                            streamTargetTitle = buildString {
-                                                append(loaded.name)
-                                                ep.season?.let { append(" • S$it") }
-                                                ep.episode?.let { append("E$it") }
-                                            }
-                                            streamTargetData = ep.data
-                                            streamTargetSeriesName = loaded.name
-                                            streamTargetEpisodes = tvResponse.episodes
-                                            streamTargetEpisodeIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
-                                        },
-                                    )
-                                }
-                            }
                         }
                     }
 
                     // Recommendations (from extension, or TMDB fallback if extension has none)
-                    val directRecs = loaded.recommendations.orEmpty()
-                    var fallbackRecs by remember(loaded.url) { mutableStateOf<List<SearchResponse>>(emptyList()) }
-                    LaunchedEffect(loaded.url, directRecs.size) {
-                        if (directRecs.isEmpty() && selectedSource !is DesktopSource.Tmdb) {
-                            fallbackRecs = repository.loadTmdbFallbackRecommendations(loaded.name)
-                        }
-                    }
-                    val shownRecs = if (directRecs.isNotEmpty()) directRecs else fallbackRecs
-                    val isFallbackRecs = directRecs.isEmpty() && fallbackRecs.isNotEmpty()
                     if (shownRecs.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                text = if (isFallbackRecs) "More Like This" else "Recommendations",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(shownRecs.take(15).distinctBy { it.url }, key = { it.url }) { rec ->
-                                    MediaPosterCard(
-                                        item = rec,
-                                        onClick = {
-                                            onOpenDetails(
-                                                rec,
-                                                if (isFallbackRecs) DesktopSource.Tmdb.id else null,
-                                            )
-                                        },
-                                        modifier = Modifier.width(148.dp),
-                                    )
+                        item(key = "details_recommendations") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = if (isFallbackRecs) "More Like This" else "Recommendations",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(shownRecs.take(15).distinctBy { it.url }, key = { it.url }) { rec ->
+                                        MediaPosterCard(
+                                            item = rec,
+                                            onClick = {
+                                                onOpenDetails(
+                                                    rec,
+                                                    if (isFallbackRecs) DesktopSource.Tmdb.id else null,
+                                                )
+                                            },
+                                            modifier = Modifier.width(148.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1394,10 +1635,29 @@ private fun StreamPickerDialog(
     var error by remember(data) { mutableStateOf<String?>(null) }
     var launchStatus by remember { mutableStateOf<String?>(null) }
     var selectedSubtitle by remember(data) { mutableStateOf<SubtitleFile?>(null) }
+    var extractJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scope = rememberCoroutineScope()
 
+    fun dismissAndCancel() {
+        extractJob?.cancel()
+        extractJob = null
+        onDismiss()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            extractJob?.cancel()
+        }
+    }
+
     fun fetchStreams() {
-        scope.launch {
+        extractJob?.cancel()
+        if (source is DesktopSource.Tmdb) {
+            loading = false
+            error = "TMDB is a metadata catalog and does not host playable video streams. Search this title in Search to stream from an installed extension."
+            return
+        }
+        extractJob = scope.launch {
             loading = true
             error = null
             runCatching { repository.loadLinks(source, data) }
@@ -1416,7 +1676,10 @@ private fun StreamPickerDialog(
                         )
                     }
                 }
-                .onFailure { error = it.message ?: "Failed to extract stream links" }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    error = it.message ?: "Failed to extract stream links"
+                }
             loading = false
         }
     }
@@ -1427,7 +1690,7 @@ private fun StreamPickerDialog(
 
     if (mode == StreamDialogMode.Play && autoLaunchInbuilt) {
         AlertDialog(
-            onDismissRequest = onDismiss,
+            onDismissRequest = ::dismissAndCancel,
             title = {
                 Text(
                     text = title,
@@ -1453,19 +1716,19 @@ private fun StreamPickerDialog(
                 }
             },
             confirmButton = {
-                if (!loading && error != null) {
+                if (!loading && error != null && source !is DesktopSource.Tmdb) {
                     WhiteButton(text = "Retry", onClick = ::fetchStreams)
                 }
             },
             dismissButton = {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = ::dismissAndCancel) { Text("Cancel") }
             },
         )
         return
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::dismissAndCancel,
         title = {
             Text(
                 text = if (mode == StreamDialogMode.Download) "Download: $title" else "Play: $title",
@@ -1680,6 +1943,8 @@ private fun StreamLinkCard(
 @Composable
 private fun EpisodeRowCard(
     episode: Episode,
+    isWatched: Boolean = false,
+    onToggleWatched: () -> Unit = {},
     onPlay: () -> Unit,
     onPlayWith: () -> Unit,
     onDownload: () -> Unit,
@@ -1713,13 +1978,33 @@ private fun EpisodeRowCard(
                     episode.episode?.let { append("E$it • ") }
                     append(episode.name ?: "Episode ${episode.episode ?: ""}")
                 }
-                Text(
-                    text = epTitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = epTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isWatched) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        ) {
+                            Text(
+                                text = "✓ Watched",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
                 episode.description?.takeIf { it.isNotBlank() }?.let { desc ->
                     Text(
                         text = desc,
@@ -1754,6 +2039,13 @@ private fun EpisodeRowCard(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text(if (isWatched) "Mark Unwatched" else "Mark Watched") },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleWatched()
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text("Download with...") },
                         onClick = {
                             menuExpanded = false
@@ -1773,9 +2065,16 @@ fun MediaPosterCard(
     modifier: Modifier = Modifier,
     subtitleOverride: String? = null,
     progressFraction: Float? = null,
+    onHoverPrefetch: (suspend () -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
+    LaunchedEffect(isHovered, item.url) {
+        if (isHovered && onHoverPrefetch != null) {
+            delay(60)
+            onHoverPrefetch()
+        }
+    }
     val hoverScale by animateFloatAsState(
         targetValue = if (isHovered) 1.03f else 1f,
         animationSpec = tween(150),

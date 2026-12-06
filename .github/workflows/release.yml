@@ -91,6 +91,7 @@ jobs:
         shell: pwsh
         run: |
           ./gradlew :desktopApp:createDistributable --no-daemon
+          powershell -ExecutionPolicy Bypass -File .\scripts\bundle_libmpv.ps1
           $iscc = Get-Command "iscc.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
           if (-not $iscc) {
             $iscc = @(
