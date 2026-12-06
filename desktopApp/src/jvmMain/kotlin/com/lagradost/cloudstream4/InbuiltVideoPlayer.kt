@@ -309,6 +309,16 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
+    val blankCursor = remember {
+        val img = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        Toolkit.getDefaultToolkit().createCustomCursor(img, Point(0, 0), "blank_cursor")
+    }
+
+    LaunchedEffect(controlsVisible, isPlaying, activeDialog, isLocked) {
+        val hideCursor = !controlsVisible && isPlaying && activeDialog == PlayerDialogType.None && !isLocked
+        videoCanvas.cursor = if (hideCursor) blankCursor else java.awt.Cursor.getDefaultCursor()
+    }
+
     fun switchToEpisode(index: Int) {
         val ep = request.episodes.getOrNull(index) ?: return
         val src = request.source ?: return

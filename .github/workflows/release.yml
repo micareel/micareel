@@ -103,53 +103,12 @@ jobs:
           & $iscc ".\scripts\MicaReelSetup.iss"
 
       - name: Upload installer artifact
-        id: upload-unsigned
         uses: actions/upload-artifact@v4
         with:
           name: MicaReel-Windows-Installer
           path: desktopApp/build/compose/binaries/main/MicaReel-Setup-*.exe
 
-      - name: Sign installer with SignPath.io
-        id: signpath
-        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
-        continue-on-error: true
-        shell: pwsh
-        env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) {
-            throw "SIGNPATH_API_TOKEN secret is empty"
-          }
-          Install-Module -Name SignPath -Scope CurrentUser -Force
-          Import-Module SignPath
-          New-Item -ItemType Directory -Path ".\signed-work", ".\signed-installer" -Force | Out-Null
-          $exe = Get-Item ".\desktopApp\build\compose\binaries\main\MicaReel-Setup-*.exe" | Select-Object -First 1
-          $zipIn = ".\signed-work\input.zip"
-          $zipOut = ".\signed-work\output.zip"
-          Compress-Archive -Path $exe.FullName -DestinationPath $zipIn -Force
-
-          Submit-SigningRequest `
-            -InputArtifactPath $zipIn `
-            -ApiToken $env:SIGNPATH_API_TOKEN.Trim() `
-            -OrganizationId "${{ vars.SIGNPATH_ORG_ID }}" `
-            -ProjectSlug "${{ vars.SIGNPATH_PROJECT_SLUG }}" `
-            -SigningPolicySlug "${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}" `
-            -OutputArtifactPath $zipOut `
-            -WaitForCompletion
-
-          Expand-Archive -Path $zipOut -DestinationPath ".\signed-installer" -Force
-
-      - name: Create GitHub Release with signed installer
-        if: ${{ vars.SIGNPATH_ORG_ID != '' && steps.signpath.outcome == 'success' }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: MicaReel ${{ env.RELEASE_TAG }}
-          generate_release_notes: true
-          files: signed-installer/MicaReel-Setup-*.exe
-
-      - name: Create GitHub Release with unsigned installer (fallback)
-        if: ${{ vars.SIGNPATH_ORG_ID == '' || steps.signpath.outcome != 'success' }}
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
