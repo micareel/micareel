@@ -131,6 +131,8 @@ fun main(args: Array<String>) {
     var pendingSearchQuery by remember { mutableStateOf<String?>(null) }
     var activePlayerRequest by remember { mutableStateOf<InbuiltPlayerRequest?>(null) }
     var isPlayerAlwaysOnTop by remember { mutableStateOf(false) }
+    var isPlayerFullscreen by remember { mutableStateOf(false) }
+    var savedPreFullscreenBounds by remember { mutableStateOf<java.awt.Rectangle?>(null) }
     var isClosing by remember { mutableStateOf(false) }
     var isMinimizing by remember { mutableStateOf(false) }
 
@@ -212,10 +214,11 @@ fun main(args: Array<String>) {
             }
         }
         var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
-        LaunchedEffect(windowState.placement) {
+        LaunchedEffect(windowState.placement, isPlayerFullscreen) {
             setWindows11FullscreenBorder(
                 window,
-                windowState.placement == WindowPlacement.Fullscreen ||
+                isPlayerFullscreen ||
+                    windowState.placement == WindowPlacement.Fullscreen ||
                     windowState.placement == WindowPlacement.Maximized,
             )
         }
@@ -308,26 +311,40 @@ fun main(args: Array<String>) {
                     window.isAlwaysOnTop = playerReq != null && isPlayerAlwaysOnTop
                 }
                 if (playerReq != null) {
-                    val isFullscreen = windowState.placement == WindowPlacement.Fullscreen
+                    fun setBorderlessFullscreen(enable: Boolean) {
+                        if (enable == isPlayerFullscreen) return
+                        if (enable) {
+                            savedPreFullscreenBounds = window.bounds
+                            if (windowState.placement == WindowPlacement.Maximized) {
+                                windowState.placement = WindowPlacement.Floating
+                            }
+                            val screenBounds = window.graphicsConfiguration?.bounds
+                                ?: java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+                            window.bounds = screenBounds
+                            isPlayerFullscreen = true
+                        } else {
+                            isPlayerFullscreen = false
+                            savedPreFullscreenBounds?.let { prev ->
+                                window.bounds = prev
+                            }
+                        }
+                    }
+
                     DesktopInbuiltPlayerScreen(
                         request = playerReq,
                         repository = mediaRepository,
                         libraryStore = libraryStore,
-                        isFullscreen = isFullscreen,
+                        isFullscreen = isPlayerFullscreen,
                         isAlwaysOnTop = isPlayerAlwaysOnTop,
                         onToggleAlwaysOnTop = { isPlayerAlwaysOnTop = !isPlayerAlwaysOnTop },
                         onMinimizeWindow = { windowState.isMinimized = true },
                         windowScope = this@Window,
                         onToggleFullscreen = {
-                            windowState.placement = if (windowState.placement == WindowPlacement.Fullscreen) {
-                                WindowPlacement.Floating
-                            } else {
-                                WindowPlacement.Fullscreen
-                            }
+                            setBorderlessFullscreen(!isPlayerFullscreen)
                         },
                         onBack = {
-                            if (isFullscreen) {
-                                windowState.placement = WindowPlacement.Floating
+                            if (isPlayerFullscreen) {
+                                setBorderlessFullscreen(false)
                             }
                             isPlayerAlwaysOnTop = false
                             activePlayerRequest = null

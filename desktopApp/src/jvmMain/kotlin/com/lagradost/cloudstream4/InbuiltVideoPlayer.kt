@@ -9,6 +9,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +66,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -699,7 +703,27 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
-    Column(
+    val primaryAccent = MaterialTheme.colorScheme.primary
+    val parentWin = windowScope?.window
+    var parentBounds by remember(parentWin) {
+        mutableStateOf(parentWin?.bounds ?: java.awt.Rectangle(0, 0, 1280, 800))
+    }
+    DisposableEffect(parentWin) {
+        if (parentWin == null) return@DisposableEffect onDispose {}
+        parentBounds = parentWin.bounds
+        val listener = object : java.awt.event.ComponentAdapter() {
+            override fun componentMoved(e: java.awt.event.ComponentEvent?) {
+                parentBounds = parentWin.bounds
+            }
+            override fun componentResized(e: java.awt.event.ComponentEvent?) {
+                parentBounds = parentWin.bounds
+            }
+        }
+        parentWin.addComponentListener(listener)
+        onDispose { parentWin.removeComponentListener(listener) }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
@@ -708,375 +732,207 @@ fun DesktopInbuiltPlayerScreen(
             .onPointerEvent(PointerEventType.Move) { bumpActivityOnMove() }
             .onPointerEvent(PointerEventType.Press) { bumpActivity() },
     ) {
-        // Top Bar (animated slide + fade, auto-hides after 2.5s and hidden when locked)
-        AnimatedVisibility(
-            visible = controlsVisible && !isLocked,
-            enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it / 2 },
-            exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { -it / 2 },
+        if (!mpvInitializing && mpvController != null && playerError == null) {
+            SwingPanel(
+                factory = { videoCanvas },
+                modifier = if (fileLoaded) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier.size(1.dp).align(Alignment.TopStart)
+                },
+            )
+        }
+
+        if (mpvInitializing || (!fileLoaded && playerError == null)) {
+            Column(
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator(color = primaryAccent)
+                Text(
+                    text = if (mpvInitializing) mpvStatusMessage else "Buffering video stream...",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+
+        if (playerError != null) {
+            Column(
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = playerError ?: "Playback error",
+                    color = Color(0xFFFF6B6B),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!mpvInitializing && mpvController == null) {
+                        WhiteButton(text = "Retry Setup") {
+                            mpvInitializing = true
+                            playerError = null
+                            scope.launch {
+                                val controller = withContext(Dispatchers.IO) {
+                                    val api = MpvNativeLoader.ensureLoaded { status ->
+                                        mpvStatusMessage = status
+                                    }
+                                    api?.let { MpvPlayerController.create(it) }
+                                }
+                                mpvController = controller
+                                mpvInitializing = false
+                            }
+                        }
+                    } else {
+                        WhiteButton(text = "Switch Source") { activeDialog = PlayerDialogType.Sources }
+                    }
+                    OutlinedButton(onClick = onBack) { Text("Back", color = Color.White) }
+                }
+            }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = osdMessage != null,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 18.dp),
         ) {
-            val topBarContent: @Composable () -> Unit = {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF101012))
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xCC12141A),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+            ) {
+                Text(
+                    text = osdMessage.orEmpty(),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+        }
+
+        nextEpisodeCountdown?.let { seconds ->
+            val nextEp = request.episodes.getOrNull(currentEpIndex + 1)
+            if (nextEp != null) {
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xEE181A22),
+                    border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.6f)),
                 ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    PlayerPillButton(label = "← Back", onClick = onBack)
-                    Column {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Text(
-                            text = currentTitle,
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleSmall,
+                            text = "Next Episode in ${seconds}s",
+                            color = primaryAccent,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = nextEp.name ?: "Episode ${nextEp.episode ?: (currentEpIndex + 2)}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val qualityLabel = Qualities.getStringByInt(activeLink.quality).ifBlank { "${activeLink.quality}p" }
-                        Text(
-                            text = fallbackNotice ?: "${activeLink.name} • $qualityLabel",
-                            color = if (fallbackNotice != null) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.7f),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (request.episodes.isNotEmpty()) {
-                        PlayerPillButton(
-                            label = "Episodes (${request.episodes.size})",
-                            onClick = { activeDialog = PlayerDialogType.Episodes },
-                        )
-                    }
-                    PlayerPillButton(
-                        label = "Sources (${currentLinks.size})",
-                        onClick = { activeDialog = PlayerDialogType.Sources },
-                    )
-                    PlayerPillButton(
-                        label = "Audio / Subs",
-                        onClick = { activeDialog = PlayerDialogType.Tracks },
-                    )
-                    PlayerPillButton(
-                        label = "${playbackRate}x",
-                        onClick = { activeDialog = PlayerDialogType.Speed },
-                    )
-                    PlayerPillButton(
-                        label = aspectMode.label,
-                        onClick = { cycleAspectRatio(); osdMessage = "Aspect: ${aspectMode.label}" },
-                    )
-                    PlayerPillButton(
-                        label = if (isAlwaysOnTop) "Pinned" else "Pin",
-                        onClick = {
-                            onToggleAlwaysOnTop()
-                            osdMessage = if (!isAlwaysOnTop) "Always on Top: ON" else "Always on Top: OFF"
-                        },
-                    )
-                    PlayerPillButton(
-                        label = "📷",
-                        onClick = { takeSnapshot() },
-                    )
-                    PlayerPillButton(
-                        label = "?",
-                        onClick = { activeDialog = PlayerDialogType.Shortcuts },
-                    )
-                    PlayerPillButton(
-                        label = "─",
-                        onClick = onMinimizeWindow,
-                    )
-                }
-                }
-            }
-            if (windowScope != null && !isFullscreen) {
-                with(windowScope) {
-                    WindowDraggableArea { topBarContent() }
-                }
-            } else {
-                topBarContent()
-            }
-        }
-
-        // Hardware-Accelerated Video Surface (Zero-Jitter Direct3D/OpenGL Canvas)
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(Color.Black),
-        ) {
-            if (!mpvInitializing && mpvController != null && playerError == null) {
-                SwingPanel(
-                    factory = { videoCanvas },
-                    modifier = if (fileLoaded) {
-                        Modifier.fillMaxSize()
-                    } else {
-                        Modifier.size(1.dp).align(Alignment.TopStart)
-                    },
-                )
-            }
-
-            if (mpvInitializing || (!fileLoaded && playerError == null)) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    Text(
-                        text = if (mpvInitializing) mpvStatusMessage else "Buffering video stream...",
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-
-            if (playerError != null) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = playerError ?: "Playback error",
-                        color = Color(0xFFFF6B6B),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (!mpvInitializing && mpvController == null) {
-                            WhiteButton(text = "Retry Setup") {
-                                mpvInitializing = true
-                                playerError = null
-                                scope.launch {
-                                    val controller = withContext(Dispatchers.IO) {
-                                        val api = MpvNativeLoader.ensureLoaded { status ->
-                                            mpvStatusMessage = status
-                                        }
-                                        api?.let { MpvPlayerController.create(it) }
-                                    }
-                                    mpvController = controller
-                                    mpvInitializing = false
-                                }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WhiteButton(text = "Play Now") {
+                                nextEpisodeCountdown = null
+                                switchToEpisode(currentEpIndex + 1)
                             }
-                        } else {
-                            WhiteButton(text = "Switch Source") { activeDialog = PlayerDialogType.Sources }
-                        }
-                        OutlinedButton(onClick = onBack) { Text("Back", color = Color.White) }
-                    }
-                }
-            }
-
-            androidx.compose.animation.AnimatedVisibility(
-                visible = osdMessage != null,
-                enter = fadeIn(tween(120)),
-                exit = fadeOut(tween(180)),
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 18.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color(0xCC12141A),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                ) {
-                    Text(
-                        text = osdMessage.orEmpty(),
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-            }
-
-            nextEpisodeCountdown?.let { seconds ->
-                val nextEp = request.episodes.getOrNull(currentEpIndex + 1)
-                if (nextEp != null) {
-                    Surface(
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xEE181A22),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = "Next Episode in ${seconds}s",
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = nextEp.name ?: "Episode ${nextEp.episode ?: (currentEpIndex + 2)}",
-                                color = Color.White,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                WhiteButton(text = "Play Now") {
-                                    nextEpisodeCountdown = null
-                                    switchToEpisode(currentEpIndex + 1)
-                                }
-                                OutlinedButton(
-                                    onClick = { nextEpisodeCountdown = null },
-                                    shape = RoundedCornerShape(8.dp),
-                                ) {
-                                    Text("Cancel", color = Color.White)
-                                }
+                            OutlinedButton(
+                                onClick = { nextEpisodeCountdown = null },
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text("Cancel", color = Color.White)
                             }
                         }
                     }
                 }
             }
         }
+    }
 
-        // Bottom Transport & Seekbar (animated slide + fade, auto-hides after 2.5s)
-        AnimatedVisibility(
-            visible = controlsVisible,
-            enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
-            exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 2 },
-        ) {
-            if (isLocked) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF101012))
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    PlayerPillButton(
-                        label = "🔒 Locked — Click to Unlock (X)",
-                        onClick = { isLocked = false; bumpActivity() },
-                    )
+    if (parentWin != null && controlsVisible && !isLocked && activeDialog == PlayerDialogType.None) {
+        PlayerTopBarOverlay(
+            parentWin = parentWin,
+            parentBounds = parentBounds,
+            isFullscreen = isFullscreen,
+            currentTitle = currentTitle,
+            subtitleLine = fallbackNotice ?: "${activeLink.name} • ${Qualities.getStringByInt(activeLink.quality).ifBlank { "${activeLink.quality}p" }}",
+            highlightSubtitle = fallbackNotice != null,
+            primaryAccent = primaryAccent,
+            episodesCount = request.episodes.size,
+            sourcesCount = currentLinks.size,
+            playbackRate = playbackRate,
+            aspectLabel = aspectMode.label,
+            isAlwaysOnTop = isAlwaysOnTop,
+            onBack = onBack,
+            onOpenEpisodes = { activeDialog = PlayerDialogType.Episodes },
+            onOpenSources = { activeDialog = PlayerDialogType.Sources },
+            onOpenTracks = { activeDialog = PlayerDialogType.Tracks },
+            onOpenSpeed = { activeDialog = PlayerDialogType.Speed },
+            onCycleAspect = { cycleAspectRatio(); osdMessage = "Aspect: ${aspectMode.label}" },
+            onTogglePin = {
+                onToggleAlwaysOnTop()
+                osdMessage = if (!isAlwaysOnTop) "Always on Top: ON" else "Always on Top: OFF"
+            },
+            onSnapshot = { takeSnapshot() },
+            onOpenShortcuts = { activeDialog = PlayerDialogType.Shortcuts },
+            onMinimizeWindow = onMinimizeWindow,
+        )
+    }
+
+    if (parentWin != null && controlsVisible && activeDialog == PlayerDialogType.None) {
+        PlayerBottomBarOverlay(
+            parentWin = parentWin,
+            parentBounds = parentBounds,
+            primaryAccent = primaryAccent,
+            isLocked = isLocked,
+            isPlaying = isPlaying,
+            isBuffering = isBuffering,
+            currentTimeMs = currentTimeMs,
+            totalTimeMs = totalTimeMs,
+            seekSliderPos = seekSliderPos,
+            hasPrevious = hasPrevious,
+            hasNext = hasNext,
+            volume = volume,
+            isMuted = isMuted,
+            isFullscreen = isFullscreen,
+            onUnlock = { isLocked = false; bumpActivity() },
+            onSeekPreview = { fraction ->
+                isSeeking = true
+                seekSliderPos = fraction
+            },
+            onSeekCommit = {
+                if (totalTimeMs > 0) {
+                    val target = (seekSliderPos * totalTimeMs).toLong()
+                    mpvController?.seekToMs(target)
+                    currentTimeMs = target
                 }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF101012))
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Slider(
-                        value = seekSliderPos,
-                        onValueChange = { fraction ->
-                            isSeeking = true
-                            seekSliderPos = fraction
-                        },
-                        onValueChangeFinished = {
-                            if (totalTimeMs > 0) {
-                                val target = (seekSliderPos * totalTimeMs).toLong()
-                                mpvController?.seekToMs(target)
-                                currentTimeMs = target
-                            }
-                            isSeeking = false
-                        },
-                        colors = SliderDefaults.colors(
-                            thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-                        ),
-                        modifier = Modifier.fillMaxWidth().height(24.dp),
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = "${formatMillis(currentTimeMs)} / ${formatMillis(totalTimeMs)}",
-                                color = Color.White,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            if (isBuffering) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    text = "Buffering...",
-                                    color = Color.White.copy(alpha = 0.75f),
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (hasPrevious) {
-                                PlayerCircleButton(
-                                    label = "⏮",
-                                    size = 34.dp,
-                                    onClick = { switchToEpisode(currentEpIndex - 1) },
-                                )
-                            }
-                            PlayerCircleButton(label = "-10s", size = 38.dp, onClick = { seekBy(-10_000L) })
-                            PlayerCircleButton(
-                                label = if (isPlaying) "❚❚" else "▶",
-                                size = 42.dp,
-                                highlighted = true,
-                                onClick = ::togglePlayPause,
-                            )
-                            PlayerCircleButton(label = "+10s", size = 38.dp, onClick = { seekBy(10_000L) })
-                            if (hasNext) {
-                                PlayerCircleButton(
-                                    label = "⏭",
-                                    size = 34.dp,
-                                    onClick = { switchToEpisode(currentEpIndex + 1) },
-                                )
-                            }
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            PlayerPillButton(
-                                label = if (isMuted || volume == 0) "🔇" else "🔊 $volume%",
-                                onClick = {
-                                    isMuted = !isMuted
-                                    mpvController?.setVolume(if (isMuted) 0 else volume)
-                                },
-                            )
-                            Slider(
-                                value = if (isMuted) 0f else volume / 100f,
-                                onValueChange = { v ->
-                                    isMuted = false
-                                    volume = (v * 100).toInt().coerceIn(0, 100)
-                                    volumePref.set(volume)
-                                    mpvController?.setVolume(volume)
-                                },
-                                modifier = Modifier.width(96.dp),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = Color.White,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-                                ),
-                            )
-                            PlayerPillButton(
-                                label = "🔒",
-                                onClick = { isLocked = true },
-                            )
-                            PlayerPillButton(
-                                label = if (isFullscreen) "Exit Fullscreen" else "⛶ Fullscreen",
-                                onClick = onToggleFullscreen,
-                            )
-                        }
-                    }
-                }
-            }
-        }
+                isSeeking = false
+            },
+            onPrevious = { switchToEpisode(currentEpIndex - 1) },
+            onSeekBy = { seekBy(it) },
+            onTogglePlayPause = ::togglePlayPause,
+            onNext = { switchToEpisode(currentEpIndex + 1) },
+            onToggleMute = {
+                isMuted = !isMuted
+                mpvController?.setVolume(if (isMuted) 0 else volume)
+            },
+            onVolumeChange = { v ->
+                isMuted = false
+                volume = (v * 100).toInt().coerceIn(0, 100)
+                volumePref.set(volume)
+                mpvController?.setVolume(volume)
+            },
+            onLock = { isLocked = true },
+            onToggleFullscreen = onToggleFullscreen,
+        )
     }
 
     // Episodes Switcher Dialog
@@ -1525,6 +1381,283 @@ fun DesktopInbuiltPlayerScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerTopBarOverlay(
+    parentWin: java.awt.Window,
+    parentBounds: java.awt.Rectangle,
+    isFullscreen: Boolean,
+    currentTitle: String,
+    subtitleLine: String,
+    highlightSubtitle: Boolean,
+    primaryAccent: Color,
+    episodesCount: Int,
+    sourcesCount: Int,
+    playbackRate: Float,
+    aspectLabel: String,
+    isAlwaysOnTop: Boolean,
+    onBack: () -> Unit,
+    onOpenEpisodes: () -> Unit,
+    onOpenSources: () -> Unit,
+    onOpenTracks: () -> Unit,
+    onOpenSpeed: () -> Unit,
+    onCycleAspect: () -> Unit,
+    onTogglePin: () -> Unit,
+    onSnapshot: () -> Unit,
+    onOpenShortcuts: () -> Unit,
+    onMinimizeWindow: () -> Unit,
+) {
+    val topHeightPx = 56
+    FloatingHudJWindow(
+        parentWin = parentWin,
+        x = parentBounds.x,
+        y = parentBounds.y,
+        width = parentBounds.width,
+        height = topHeightPx,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xD9101012))
+                .then(
+                    if (!isFullscreen) {
+                        Modifier.pointerInput(Unit) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                parentWin.setLocation(
+                                    parentWin.x + dragAmount.x.toInt(),
+                                    parentWin.y + dragAmount.y.toInt(),
+                                )
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                PlayerPillButton(label = "← Back", onClick = onBack)
+                Column {
+                    Text(
+                        text = currentTitle,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subtitleLine,
+                        color = if (highlightSubtitle) primaryAccent else Color.White.copy(alpha = 0.7f),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (episodesCount > 0) {
+                    PlayerPillButton(label = "Episodes ($episodesCount)", onClick = onOpenEpisodes)
+                }
+                PlayerPillButton(label = "Sources ($sourcesCount)", onClick = onOpenSources)
+                PlayerPillButton(label = "Audio / Subs", onClick = onOpenTracks)
+                PlayerPillButton(label = "${playbackRate}x", onClick = onOpenSpeed)
+                PlayerPillButton(label = aspectLabel, onClick = onCycleAspect)
+                PlayerPillButton(label = if (isAlwaysOnTop) "Pinned" else "Pin", onClick = onTogglePin)
+                PlayerPillButton(label = "📷", onClick = onSnapshot)
+                PlayerPillButton(label = "?", onClick = onOpenShortcuts)
+                PlayerPillButton(label = "─", onClick = onMinimizeWindow)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerBottomBarOverlay(
+    parentWin: java.awt.Window,
+    parentBounds: java.awt.Rectangle,
+    primaryAccent: Color,
+    isLocked: Boolean,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    currentTimeMs: Long,
+    totalTimeMs: Long,
+    seekSliderPos: Float,
+    hasPrevious: Boolean,
+    hasNext: Boolean,
+    volume: Int,
+    isMuted: Boolean,
+    isFullscreen: Boolean,
+    onUnlock: () -> Unit,
+    onSeekPreview: (Float) -> Unit,
+    onSeekCommit: () -> Unit,
+    onPrevious: () -> Unit,
+    onSeekBy: (Long) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onToggleMute: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onLock: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+) {
+    val bottomHeightPx = if (isLocked) 48 else 90
+    val bottomY = parentBounds.y + parentBounds.height - bottomHeightPx
+    FloatingHudJWindow(
+        parentWin = parentWin,
+        x = parentBounds.x,
+        y = bottomY,
+        width = parentBounds.width,
+        height = bottomHeightPx,
+    ) {
+        if (isLocked) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xD9101012))
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PlayerPillButton(label = "🔒 Locked — Click to Unlock (X)", onClick = onUnlock)
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xD9101012))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Slider(
+                    value = seekSliderPos,
+                    onValueChange = onSeekPreview,
+                    onValueChangeFinished = onSeekCommit,
+                    colors = SliderDefaults.colors(
+                        thumbColor = primaryAccent,
+                        activeTrackColor = primaryAccent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.28f),
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(24.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "${formatMillis(currentTimeMs)} / ${formatMillis(totalTimeMs)}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (isBuffering) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = primaryAccent,
+                            )
+                            Text(
+                                text = "Buffering...",
+                                color = Color.White.copy(alpha = 0.75f),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (hasPrevious) {
+                            PlayerCircleButton(label = "⏮", size = 34.dp, onClick = onPrevious)
+                        }
+                        PlayerCircleButton(label = "-10s", size = 38.dp, onClick = { onSeekBy(-10_000L) })
+                        PlayerCircleButton(
+                            label = if (isPlaying) "❚❚" else "▶",
+                            size = 42.dp,
+                            highlighted = true,
+                            onClick = onTogglePlayPause,
+                        )
+                        PlayerCircleButton(label = "+10s", size = 38.dp, onClick = { onSeekBy(10_000L) })
+                        if (hasNext) {
+                            PlayerCircleButton(label = "⏭", size = 34.dp, onClick = onNext)
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PlayerPillButton(
+                            label = if (isMuted || volume == 0) "🔇" else "🔊 $volume%",
+                            onClick = onToggleMute,
+                        )
+                        Slider(
+                            value = if (isMuted) 0f else volume / 100f,
+                            onValueChange = onVolumeChange,
+                            modifier = Modifier.width(96.dp),
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = Color.White,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.28f),
+                            ),
+                        )
+                        PlayerPillButton(label = "🔒", onClick = onLock)
+                        PlayerPillButton(
+                            label = if (isFullscreen) "Exit Fullscreen" else "⛶ Fullscreen",
+                            onClick = onToggleFullscreen,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingHudJWindow(
+    parentWin: java.awt.Window,
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int,
+    content: @Composable () -> Unit,
+) {
+    val currentContent by androidx.compose.runtime.rememberUpdatedState(content)
+    val hudWindow = remember(parentWin) {
+        javax.swing.JWindow(parentWin).apply {
+            background = java.awt.Color(0x10, 0x10, 0x12)
+            focusableWindowState = true
+            val panel = androidx.compose.ui.awt.ComposePanel().apply {
+                background = java.awt.Color(0x10, 0x10, 0x12)
+                setContent {
+                    currentContent()
+                }
+            }
+            contentPane.add(panel)
+        }
+    }
+    LaunchedEffect(hudWindow, x, y, width, height) {
+        hudWindow.setBounds(x, y, width.coerceAtLeast(100), height.coerceAtLeast(20))
+        if (!hudWindow.isVisible) {
+            hudWindow.isVisible = true
+        }
+    }
+    DisposableEffect(hudWindow) {
+        onDispose {
+            runCatching {
+                hudWindow.isVisible = false
+                hudWindow.dispose()
             }
         }
     }

@@ -314,7 +314,11 @@ internal class MpvPlayerController private constructor(
         if (released.get()) return false
         api.mpv_set_option_string(handle, "vo", "gpu")
         api.mpv_set_option_string(handle, "gpu-api", "d3d11")
-        api.mpv_set_option_string(handle, "hwdec", "auto-safe")
+        api.mpv_set_option_string(handle, "hwdec", "d3d11va,auto-safe")
+        api.mpv_set_option_string(handle, "video-sync", "display-resample")
+        api.mpv_set_option_string(handle, "d3d11-sync-interval", "1")
+        api.mpv_set_option_string(handle, "swapchain-depth", "3")
+        api.mpv_set_option_string(handle, "framedrop", "vo")
         api.mpv_set_option_string(handle, "keep-open", "yes")
         api.mpv_set_option_string(handle, "osc", "no")
         api.mpv_set_option_string(handle, "osd-level", "1")
