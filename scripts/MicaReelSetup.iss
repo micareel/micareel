@@ -36,7 +36,7 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Classes\cloudstreamrepo"; ValueType: string; ValueName: ""; ValueData: "URL:CloudStream Repository Link"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\cloudstreamrepo"; ValueType: string; ValueName: ""; ValueData: "URL:MicaReel Extension Repository Link"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\cloudstreamrepo"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\cloudstreamrepo\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
 Root: HKCU; Subkey: "Software\Classes\cloudstreamrepo\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""

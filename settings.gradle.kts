@@ -17,5 +17,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "CloudStream"
+rootProject.name = "MicaReel"
 include(":app", ":shared", ":library", ":docs", ":desktopApp")

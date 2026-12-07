@@ -183,13 +183,6 @@ fun DesktopInbuiltPlayerScreen(
     var osdMessage by remember { mutableStateOf<String?>(null) }
     var nextEpisodeCountdown by remember { mutableStateOf<Int?>(null) }
 
-    LaunchedEffect(osdMessage) {
-        if (osdMessage != null) {
-            delay(1400)
-            osdMessage = null
-        }
-    }
-
     var lastPointerScreenPos by remember { mutableStateOf(runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()) }
 
     fun bumpActivity() {
@@ -255,6 +248,15 @@ fun DesktopInbuiltPlayerScreen(
     var mpvInitialized by remember { mutableStateOf(false) }
     var mpvStatusMessage by remember { mutableStateOf("Starting native video engine...") }
     var mpvController by remember { mutableStateOf<MpvPlayerController?>(null) }
+
+    LaunchedEffect(osdMessage) {
+        val msg = osdMessage
+        if (msg != null) {
+            mpvController?.showOsdText(msg, 1400)
+            delay(1400)
+            osdMessage = null
+        }
+    }
 
     LaunchedEffect(Unit) {
         val controller = withContext(Dispatchers.IO) {
@@ -611,9 +613,9 @@ fun DesktopInbuiltPlayerScreen(
     }
 
     fun handleKeyCode(keyCode: Int): Boolean {
-        bumpActivity()
         if (keyCode == AwtKeyEvent.VK_X) {
             isLocked = !isLocked
+            bumpActivity()
             return true
         }
         if (keyCode == AwtKeyEvent.VK_ESCAPE) {
@@ -625,9 +627,21 @@ fun DesktopInbuiltPlayerScreen(
         }
         if (isLocked || activeDialog != PlayerDialogType.None) return false
         return when (keyCode) {
-            AwtKeyEvent.VK_SPACE, AwtKeyEvent.VK_K -> { togglePlayPause(); true }
-            AwtKeyEvent.VK_LEFT, AwtKeyEvent.VK_J -> { seekBy(-10_000L); true }
-            AwtKeyEvent.VK_RIGHT, AwtKeyEvent.VK_L -> { seekBy(10_000L); true }
+            AwtKeyEvent.VK_SPACE, AwtKeyEvent.VK_K -> {
+                togglePlayPause()
+                osdMessage = if (isPlaying) "Playing" else "Paused"
+                true
+            }
+            AwtKeyEvent.VK_LEFT, AwtKeyEvent.VK_J -> {
+                seekBy(-10_000L)
+                osdMessage = "⏪ -10s (${formatMillis(currentTimeMs)})"
+                true
+            }
+            AwtKeyEvent.VK_RIGHT, AwtKeyEvent.VK_L -> {
+                seekBy(10_000L)
+                osdMessage = "⏩ +10s (${formatMillis(currentTimeMs)})"
+                true
+            }
             AwtKeyEvent.VK_UP -> { adjustVolume(5); osdMessage = "Volume: $volume%"; true }
             AwtKeyEvent.VK_DOWN -> { adjustVolume(-5); osdMessage = "Volume: $volume%"; true }
             AwtKeyEvent.VK_M -> {
@@ -650,10 +664,11 @@ fun DesktopInbuiltPlayerScreen(
             AwtKeyEvent.VK_G -> { shiftSubtitleDelay(-500_000L); true }
             AwtKeyEvent.VK_B -> { shiftSubtitleDelay(500_000L); true }
             AwtKeyEvent.VK_F12 -> { takeSnapshot(); true }
-            AwtKeyEvent.VK_S -> { activeDialog = PlayerDialogType.Sources; true }
-            AwtKeyEvent.VK_E -> { if (request.episodes.isNotEmpty()) activeDialog = PlayerDialogType.Episodes; true }
-            AwtKeyEvent.VK_C -> { activeDialog = PlayerDialogType.Tracks; true }
+            AwtKeyEvent.VK_S -> { bumpActivity(); activeDialog = PlayerDialogType.Sources; true }
+            AwtKeyEvent.VK_E -> { if (request.episodes.isNotEmpty()) { bumpActivity(); activeDialog = PlayerDialogType.Episodes }; true }
+            AwtKeyEvent.VK_C -> { bumpActivity(); activeDialog = PlayerDialogType.Tracks; true }
             AwtKeyEvent.VK_H, AwtKeyEvent.VK_SLASH -> {
+                bumpActivity()
                 activeDialog = if (activeDialog == PlayerDialogType.Shortcuts) PlayerDialogType.None else PlayerDialogType.Shortcuts
                 true
             }
@@ -667,11 +682,13 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
+    val currentHandleKeyCode by androidx.compose.runtime.rememberUpdatedState(::handleKeyCode)
+
     DisposableEffect(Unit) {
         val awtListener = AWTEventListener { event ->
             val keyEvent = event as? AwtKeyEvent ?: return@AWTEventListener
             if (keyEvent.id == AwtKeyEvent.KEY_PRESSED) {
-                if (handleKeyCode(keyEvent.keyCode)) {
+                if (currentHandleKeyCode(keyEvent.keyCode)) {
                     keyEvent.consume()
                 }
             }
@@ -702,7 +719,7 @@ fun DesktopInbuiltPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFF101012))
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -927,7 +944,7 @@ fun DesktopInbuiltPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFF101012))
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     PlayerPillButton(

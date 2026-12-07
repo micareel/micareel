@@ -79,7 +79,7 @@ fun WatchHistoryEntry.toSearchResponse(): SearchResponse = DesktopSearchResult(
 )
 
 /**
- * Persistent Windows store for Bookmarks and Watch History in `%APPDATA%\CloudStream\library.json`.
+ * Persistent Windows store for Bookmarks and Watch History in `%APPDATA%\MicaReel\library.json`.
  */
 class DesktopLibraryStore(
     private val file: File = File(DesktopRepositoryManager.defaultDataDir(), "library.json"),

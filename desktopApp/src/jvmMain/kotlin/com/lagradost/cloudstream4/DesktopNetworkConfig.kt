@@ -23,7 +23,7 @@ enum class DesktopDohProvider(
 }
 
 /**
- * Configures DNS-over-HTTPS (DoH) on CloudStream's OkHttp clients ([app] & [LocalStreamProxy])
+ * Configures DNS-over-HTTPS (DoH) on MicaReel's OkHttp clients ([app] & [LocalStreamProxy])
  * to help resolve ISP-blocked streaming domains on Windows 11.
  */
 object DesktopNetworkConfig {

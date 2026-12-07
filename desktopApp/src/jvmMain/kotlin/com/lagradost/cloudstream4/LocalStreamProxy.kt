@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * Lightweight local HTTP proxy for Windows media players (such as libvlc / VLC).
+ * Lightweight local HTTP proxy for MicaReel's built-in `libmpv` video engine.
  * Forwards `Range` requests, custom `headers`, `Referer`, modern TLS, and rewrites
  * HLS `.m3u8` playlists so protected streams and segments work reliably.
  */
@@ -51,7 +51,7 @@ object LocalStreamProxy {
         currentLink = link
         val socket = serverSocket ?: ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).also { server ->
             serverSocket = server
-            thread(isDaemon = true, name = "CloudStream-LocalProxy") {
+            thread(isDaemon = true, name = "MicaReel-LocalProxy") {
                 acceptLoop(server)
             }
         }

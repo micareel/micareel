@@ -319,7 +319,7 @@ fun main(args: Array<String>) {
                         onMinimizeWindow = { windowState.isMinimized = true },
                         windowScope = this@Window,
                         onToggleFullscreen = {
-                            windowState.placement = if (isFullscreen) {
+                            windowState.placement = if (windowState.placement == WindowPlacement.Fullscreen) {
                                 WindowPlacement.Floating
                             } else {
                                 WindowPlacement.Fullscreen

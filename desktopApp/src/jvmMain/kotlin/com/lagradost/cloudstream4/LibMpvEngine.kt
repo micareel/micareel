@@ -317,7 +317,9 @@ internal class MpvPlayerController private constructor(
         api.mpv_set_option_string(handle, "hwdec", "auto-safe")
         api.mpv_set_option_string(handle, "keep-open", "yes")
         api.mpv_set_option_string(handle, "osc", "no")
-        api.mpv_set_option_string(handle, "osd-level", "0")
+        api.mpv_set_option_string(handle, "osd-level", "1")
+        api.mpv_set_option_string(handle, "osd-on-seek", "no")
+        api.mpv_set_option_string(handle, "osd-font-size", "26")
         api.mpv_set_option_string(handle, "input-default-bindings", "no")
         api.mpv_set_option_string(handle, "input-vo-keyboard", "no")
         api.mpv_set_option_string(handle, "input-cursor", "no")
@@ -492,6 +494,11 @@ internal class MpvPlayerController private constructor(
     fun setSubtitleDelaySeconds(seconds: Double) {
         if (released.get()) return
         setDoubleProperty("sub-delay", seconds)
+    }
+
+    fun showOsdText(text: String, durationMs: Int = 1400) {
+        if (released.get()) return
+        command("show-text", text, durationMs.toString())
     }
 
     fun takeSnapshot(outputPath: String): Boolean {
