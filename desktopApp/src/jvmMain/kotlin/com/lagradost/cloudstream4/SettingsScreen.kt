@@ -380,7 +380,7 @@ fun DesktopSettingsScreen(
                     onClick = {
                         val freedBytes = clearDesktopCaches()
                         val mb = freedBytes / (1024.0 * 1024.0)
-                        backupStatusMsg = String.format("Cleared %.1f MB cache (ImageCache & Subtitles)", mb)
+                        backupStatusMsg = String.format("Cleared %.1f MB cache (Images, Home, Subtitles & DexCache)", mb)
                     },
                     shape = RoundedCornerShape(10.dp),
                 ) {
@@ -456,6 +456,8 @@ private fun clearDesktopCaches(): Long {
     val targets = listOf(
         File(base, "ImageCache"),
         File(base, "Subtitles"),
+        File(base, "home_cache"),
+        File(base, "DexCache"),
     )
     var freed = 0L
     for (dir in targets) {

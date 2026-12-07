@@ -75,8 +75,10 @@ compose.desktop {
                 "java.management",
                 "java.naming",
                 "java.net.http",
+                "java.scripting",
                 "java.sql",
                 "java.xml",
+                "jdk.charsets",
                 "jdk.crypto.ec",
                 "jdk.unsupported",
             )
