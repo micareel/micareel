@@ -1414,10 +1414,9 @@ private fun PlayerTopBarOverlay(
     val topHeightPx = 56
     FloatingHudJWindow(
         parentWin = parentWin,
-        x = parentBounds.x,
-        y = parentBounds.y,
-        width = parentBounds.width,
         height = topHeightPx,
+        alignBottom = false,
+        isFullscreen = isFullscreen,
     ) {
         Row(
             modifier = Modifier
@@ -1425,14 +1424,33 @@ private fun PlayerTopBarOverlay(
                 .background(Color(0xD9101012))
                 .then(
                     if (!isFullscreen) {
-                        Modifier.pointerInput(Unit) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                parentWin.setLocation(
-                                    parentWin.x + dragAmount.x.toInt(),
-                                    parentWin.y + dragAmount.y.toInt(),
-                                )
-                            }
+                        var dragStartMouse by remember { mutableStateOf<Point?>(null) }
+                        var dragStartWin by remember { mutableStateOf<Point?>(null) }
+                        Modifier.pointerInput(parentWin) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    dragStartMouse = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+                                    dragStartWin = parentWin.location
+                                },
+                                onDragEnd = {
+                                    dragStartMouse = null
+                                    dragStartWin = null
+                                },
+                                onDragCancel = {
+                                    dragStartMouse = null
+                                    dragStartWin = null
+                                },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val startM = dragStartMouse ?: return@detectDragGestures
+                                    val startW = dragStartWin ?: return@detectDragGestures
+                                    val nowM = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: return@detectDragGestures
+                                    parentWin.setLocation(
+                                        startW.x + (nowM.x - startM.x),
+                                        startW.y + (nowM.y - startM.y),
+                                    )
+                                },
+                            )
                         }
                     } else {
                         Modifier
@@ -1510,13 +1528,11 @@ private fun PlayerBottomBarOverlay(
     onToggleFullscreen: () -> Unit,
 ) {
     val bottomHeightPx = if (isLocked) 48 else 90
-    val bottomY = parentBounds.y + parentBounds.height - bottomHeightPx
     FloatingHudJWindow(
         parentWin = parentWin,
-        x = parentBounds.x,
-        y = bottomY,
-        width = parentBounds.width,
         height = bottomHeightPx,
+        alignBottom = true,
+        isFullscreen = isFullscreen,
     ) {
         if (isLocked) {
             Row(
@@ -1627,19 +1643,20 @@ private fun PlayerBottomBarOverlay(
 @Composable
 private fun FloatingHudJWindow(
     parentWin: java.awt.Window,
-    x: Int,
-    y: Int,
-    width: Int,
     height: Int,
+    alignBottom: Boolean,
+    isFullscreen: Boolean,
     content: @Composable () -> Unit,
 ) {
     val currentContent by androidx.compose.runtime.rememberUpdatedState(content)
+    val currentHeight by androidx.compose.runtime.rememberUpdatedState(height)
     val hudWindow = remember(parentWin) {
         javax.swing.JWindow(parentWin).apply {
-            background = java.awt.Color(0x10, 0x10, 0x12)
+            background = java.awt.Color(0x0D, 0x0E, 0x12)
+            runCatching { opacity = 0.88f }
             focusableWindowState = true
             val panel = androidx.compose.ui.awt.ComposePanel().apply {
-                background = java.awt.Color(0x10, 0x10, 0x12)
+                background = java.awt.Color(0x0D, 0x0E, 0x12)
                 setContent {
                     currentContent()
                 }
@@ -1647,14 +1664,28 @@ private fun FloatingHudJWindow(
             contentPane.add(panel)
         }
     }
-    LaunchedEffect(hudWindow, x, y, width, height) {
-        hudWindow.setBounds(x, y, width.coerceAtLeast(100), height.coerceAtLeast(20))
+    fun syncBounds() {
+        val b = parentWin.bounds
+        val h = currentHeight.coerceAtLeast(20)
+        val y = if (alignBottom) b.y + b.height - h else b.y
+        hudWindow.setBounds(b.x, y, b.width.coerceAtLeast(100), h)
+    }
+    LaunchedEffect(hudWindow, height, alignBottom, isFullscreen) {
+        syncBounds()
         if (!hudWindow.isVisible) {
             hudWindow.isVisible = true
         }
+        setWindows11FullscreenBorder(hudWindow, isFullscreen)
     }
-    DisposableEffect(hudWindow) {
+    DisposableEffect(hudWindow, parentWin) {
+        syncBounds()
+        val listener = object : java.awt.event.ComponentAdapter() {
+            override fun componentMoved(e: java.awt.event.ComponentEvent?) = syncBounds()
+            override fun componentResized(e: java.awt.event.ComponentEvent?) = syncBounds()
+        }
+        parentWin.addComponentListener(listener)
         onDispose {
+            parentWin.removeComponentListener(listener)
             runCatching {
                 hudWindow.isVisible = false
                 hudWindow.dispose()
