@@ -106,13 +106,13 @@ fun main(args: Array<String>) {
             ImageLoader.Builder(context)
                 .memoryCache {
                     MemoryCache.Builder()
-                        .maxSizePercent(context, 0.20)
+                        .maxSizePercent(context, 0.12)
                         .build()
                 }
                 .diskCache {
                     DiskCache.Builder()
                         .directory(cacheDir.toOkioPath())
-                        .maxSizeBytes(80L * 1024L * 1024L)
+                        .maxSizeBytes(50L * 1024L * 1024L)
                         .build()
                 }
                 .components {

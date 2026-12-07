@@ -55,13 +55,31 @@ tasks.matching { it.name == "createDistributable" || it.name == "run" }.configur
 compose.desktop {
     application {
         mainClass = "com.lagradost.cloudstream4.MainKt"
+        jvmArgs += listOf(
+            "-Xmx768m",
+            "-XX:+UseG1GC",
+            "-XX:MaxGCPauseMillis=100",
+            "-XX:+UseStringDeduplication",
+            "--enable-native-access=ALL-UNNAMED",
+        )
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "MicaReel"
             packageVersion = "1.0.0"
             description = "MicaReel — Windows 11 Fluent Media Player"
             vendor = "MicaReel"
-            includeAllModules = true
+            modules(
+                "java.base",
+                "java.desktop",
+                "java.logging",
+                "java.management",
+                "java.naming",
+                "java.net.http",
+                "java.sql",
+                "java.xml",
+                "jdk.crypto.ec",
+                "jdk.unsupported",
+            )
 
             val iconsRoot = project.file("src/desktop-icons")
             macOS {
