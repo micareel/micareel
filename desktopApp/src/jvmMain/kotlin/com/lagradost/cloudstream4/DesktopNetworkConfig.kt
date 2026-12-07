@@ -29,6 +29,14 @@ enum class DesktopDohProvider(
 object DesktopNetworkConfig {
     private val dohPref = FilePreferenceStore().getString("desktop_doh_provider", DesktopDohProvider.Cloudflare.name)
 
+    @Volatile
+    var sharedOkHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+        private set
+
     fun currentProvider(): DesktopDohProvider =
         DesktopDohProvider.entries.firstOrNull { it.name == dohPref.get() } ?: DesktopDohProvider.None
 
@@ -75,6 +83,7 @@ object DesktopNetworkConfig {
             baseBuilder.build()
         }
 
+        sharedOkHttpClient = client
         app.baseClient = client
         insecureApp.baseClient = client
         LocalStreamProxy.updateClient(client)

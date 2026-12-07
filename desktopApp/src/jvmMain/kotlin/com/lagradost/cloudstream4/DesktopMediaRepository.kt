@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.metaproviders.TmdbProvider
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream4.viewmodels.Plugin
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import java.io.EOFException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -67,6 +70,72 @@ class DesktopMediaRepository {
     }
 
     private val cachedHomeRows = ConcurrentHashMap<String, List<HomePageList>>()
+    private val cachedSearches = ConcurrentHashMap<String, List<SearchResponse>>()
+    private val homeCacheJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    @kotlinx.serialization.Serializable
+    private data class DiskHomeItem(
+        val name: String,
+        val url: String,
+        val posterUrl: String? = null,
+        val typeName: String = "Movie",
+        val apiName: String = "",
+    )
+
+    @kotlinx.serialization.Serializable
+    private data class DiskHomeSection(
+        val name: String,
+        val items: List<DiskHomeItem>,
+    )
+
+    private fun homeCacheFile(sourceId: String): java.io.File {
+        val dir = java.io.File(DesktopRepositoryManager.defaultDataDir(), "home_cache").apply { mkdirs() }
+        val safe = sourceId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        return java.io.File(dir, "$safe.json")
+    }
+
+    suspend fun getDiskCachedHomeRows(source: DesktopSource): List<HomePageList>? = withContext(Dispatchers.IO) {
+        cachedHomeRows[source.id]?.let { return@withContext it }
+        val file = homeCacheFile(source.id)
+        if (!file.isFile) return@withContext null
+        runCatching {
+            val sections = homeCacheJson.decodeFromString<List<DiskHomeSection>>(file.readText())
+            sections.mapNotNull { sec ->
+                val list = sec.items.map { item ->
+                    val tvType = TvType.entries.firstOrNull { it.name == item.typeName } ?: TvType.Movie
+                    DesktopSearchResult(
+                        name = item.name,
+                        url = item.url,
+                        apiName = item.apiName,
+                        type = tvType,
+                        posterUrl = item.posterUrl,
+                    )
+                }
+                if (list.isEmpty()) null else HomePageList(name = sec.name, list = list)
+            }.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    private fun saveDiskHomeRows(sourceId: String, rows: List<HomePageList>) {
+        if (rows.isEmpty()) return
+        runCatching {
+            val payload = rows.map { sec ->
+                DiskHomeSection(
+                    name = sec.name,
+                    items = sec.list.take(30).map { item ->
+                        DiskHomeItem(
+                            name = item.name,
+                            url = item.url,
+                            posterUrl = item.posterUrl,
+                            typeName = (item.type ?: TvType.Movie).name,
+                            apiName = item.apiName,
+                        )
+                    },
+                )
+            }
+            homeCacheFile(sourceId).writeText(homeCacheJson.encodeToString(payload))
+        }
+    }
     private val homePageBySource = ConcurrentHashMap<String, Int>()
     private val sectionPageByKey = ConcurrentHashMap<String, Int>()
     private val sectionMainPageByKey = ConcurrentHashMap<String, com.lagradost.cloudstream3.MainPageData>()
@@ -112,6 +181,7 @@ class DesktopMediaRepository {
             homePageBySource[source.id] = 1
             sectionPageByKey.keys.removeAll { it.startsWith("${source.id}|") }
             sectionMainPageByKey.keys.removeAll { it.startsWith("${source.id}|") }
+            saveDiskHomeRows(source.id, rows)
             rows
         }
 
@@ -271,8 +341,10 @@ class DesktopMediaRepository {
 
     suspend fun search(source: DesktopSource, query: String): List<SearchResponse> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
-        val providers = resolveProviders(source)
         val trimmed = query.trim()
+        val cacheKey = "${source.id}|${trimmed.lowercase()}"
+        cachedSearches[cacheKey]?.let { return@withContext it }
+        val providers = resolveProviders(source)
         val collected = mutableListOf<SearchResponse>()
         var lastError: Throwable? = null
 
@@ -287,6 +359,10 @@ class DesktopMediaRepository {
 
         if (collected.isEmpty() && lastError != null) {
             throw lastError
+        }
+        if (collected.isNotEmpty()) {
+            if (cachedSearches.size > 30) cachedSearches.clear()
+            cachedSearches[cacheKey] = collected
         }
         collected
     }

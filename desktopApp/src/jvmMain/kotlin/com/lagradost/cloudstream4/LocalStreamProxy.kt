@@ -12,6 +12,7 @@ import java.net.Socket
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -29,8 +30,14 @@ object LocalStreamProxy {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    private val proxyExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "MicaReel-ProxyConn").apply { isDaemon = true }
+    }
+
     fun updateClient(newClient: OkHttpClient) {
-        client = newClient
+        client = newClient.newBuilder()
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build()
     }
 
     @Volatile
@@ -55,7 +62,7 @@ object LocalStreamProxy {
     private fun acceptLoop(server: ServerSocket) {
         while (!server.isClosed) {
             val clientSocket = runCatching { server.accept() }.getOrNull() ?: continue
-            thread(isDaemon = true, name = "CloudStream-ProxyConn") {
+            proxyExecutor.execute {
                 handleConnection(clientSocket, server.localPort)
             }
         }
@@ -63,6 +70,10 @@ object LocalStreamProxy {
 
     private fun handleConnection(socket: Socket, localPort: Int) {
         socket.use { sock ->
+            runCatching {
+                sock.tcpNoDelay = true
+                sock.soTimeout = 30_000
+            }
             val link = currentLink ?: return
             val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
             val requestLine = reader.readLine() ?: return
@@ -134,7 +145,7 @@ object LocalStreamProxy {
                     out.write(headersBuilder.toString().toByteArray(Charsets.ISO_8859_1))
                     if (method != "HEAD") {
                         upstream.body.byteStream().use { bodyStream ->
-                            val buffer = ByteArray(16 * 1024)
+                            val buffer = ByteArray(64 * 1024)
                             while (true) {
                                 val read = bodyStream.read(buffer)
                                 if (read == -1) break

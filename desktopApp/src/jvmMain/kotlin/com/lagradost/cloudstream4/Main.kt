@@ -74,7 +74,9 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okio.Path.Companion.toOkioPath
@@ -112,6 +114,9 @@ fun main(args: Array<String>) {
                         .directory(cacheDir.toOkioPath())
                         .maxSizeBytes(80L * 1024L * 1024L)
                         .build()
+                }
+                .components {
+                    add(OkHttpNetworkFetcherFactory(callFactory = { DesktopNetworkConfig.sharedOkHttpClient }))
                 }
                 .crossfade(true)
                 .build()
@@ -208,10 +213,18 @@ fun main(args: Array<String>) {
         }
         var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
         LaunchedEffect(windowState.placement) {
-            setWindows11FullscreenBorder(window, windowState.placement == WindowPlacement.Fullscreen)
+            setWindows11FullscreenBorder(
+                window,
+                windowState.placement == WindowPlacement.Fullscreen ||
+                    windowState.placement == WindowPlacement.Maximized,
+            )
         }
         LaunchedEffect(extensionsViewModel) {
             DesktopNetworkConfig.applyDoh()
+            launch(Dispatchers.IO) {
+                delay(1500)
+                MpvNativeLoader.ensureLoaded()
+            }
             extensionsViewModel.onAction(ExtensionsAction.Init)
             if (initialRepoArg != null) {
                 extensionsViewModel.onAction(
@@ -248,24 +261,16 @@ fun main(args: Array<String>) {
         val primaryColorName = appSettings.ui.primaryColor.collectPreferenceState()
         val fluentDecelerate = remember { CubicBezierEasing(0.1f, 0.9f, 0.2f, 1.0f) }
         val windowAlpha by animateFloatAsState(
-            targetValue = if (isClosing || isMinimizing || windowState.isMinimized) 0f else 1f,
-            animationSpec = tween(durationMillis = if (isClosing) 180 else 160, easing = fluentDecelerate),
+            targetValue = if (isClosing) 0f else 1f,
+            animationSpec = tween(durationMillis = 180, easing = fluentDecelerate),
             label = "WindowAlpha",
         )
         val windowScale by animateFloatAsState(
-            targetValue = when {
-                isClosing -> 0.94f
-                isMinimizing || windowState.isMinimized -> 0.88f
-                else -> 1f
-            },
-            animationSpec = tween(durationMillis = if (isClosing) 180 else 160, easing = fluentDecelerate),
+            targetValue = if (isClosing) 0.94f else 1f,
+            animationSpec = tween(durationMillis = 180, easing = fluentDecelerate),
             label = "WindowScale",
         )
-        val windowOffsetY by animateFloatAsState(
-            targetValue = if (isMinimizing || windowState.isMinimized) 44f else 0f,
-            animationSpec = tween(durationMillis = 160, easing = fluentDecelerate),
-            label = "WindowOffsetY",
-        )
+        val windowOffsetY = 0f
 
         CloudStreamTheme(
             mode = resolveThemeMode(themeName),
@@ -311,7 +316,7 @@ fun main(args: Array<String>) {
                         isFullscreen = isFullscreen,
                         isAlwaysOnTop = isPlayerAlwaysOnTop,
                         onToggleAlwaysOnTop = { isPlayerAlwaysOnTop = !isPlayerAlwaysOnTop },
-                        onMinimizeWindow = { isMinimizing = true },
+                        onMinimizeWindow = { windowState.isMinimized = true },
                         windowScope = this@Window,
                         onToggleFullscreen = {
                             windowState.placement = if (isFullscreen) {
@@ -338,7 +343,7 @@ fun main(args: Array<String>) {
                             title = "MicaReel",
                             windowState = windowState,
                             onClose = { isClosing = true },
-                            onMinimize = { isMinimizing = true },
+                            onMinimize = { windowState.isMinimized = true },
                             onToggleSidebar = { sidebarExpanded = !sidebarExpanded },
                         )
                         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {

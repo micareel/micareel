@@ -12,6 +12,7 @@ kotlin {
     sourceSets {
         jvmMain.dependencies {
             implementation(libs.bundles.compose)
+            implementation(libs.coil.network.okhttp)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.coroutines.swing)
             implementation(libs.kotlinx.collections.immutable)

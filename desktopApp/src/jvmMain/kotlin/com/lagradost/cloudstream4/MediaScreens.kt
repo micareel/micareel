@@ -78,6 +78,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Precision
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.LoadResponse
@@ -138,6 +142,20 @@ fun DesktopHomeScreen(
                     rows = cached
                     error = null
                     loading = false
+                    return@launch
+                }
+                val diskCached = repository.getDiskCachedHomeRows(source)
+                if (!diskCached.isNullOrEmpty()) {
+                    rows = diskCached
+                    error = null
+                    loading = false
+                    // Stale-while-revalidate: refresh quietly in background
+                    runCatching { repository.loadHomeRows(source, forceRefresh = true) }
+                        .onSuccess { fresh ->
+                            if (fresh.isNotEmpty() && !loadingMore && loadingSectionName == null) {
+                                rows = fresh
+                            }
+                        }
                     return@launch
                 }
             }
@@ -435,12 +453,14 @@ fun DesktopHomeScreen(
                                             verticalArrangement = Arrangement.spacedBy(14.dp),
                                         ) {
                                             uniqueSectionItems.forEach { item ->
-                                                MediaPosterCard(
-                                                    item = item,
-                                                    onClick = { onOpenDetails(item, selectedSource.id) },
-                                                    modifier = Modifier.width(156.dp),
-                                                    onHoverPrefetch = { repository.prefetchDetails(selectedSource, item.url) },
-                                                )
+                                                androidx.compose.runtime.key("${section.name}_${item.url}") {
+                                                    MediaPosterCard(
+                                                        item = item,
+                                                        onClick = { onOpenDetails(item, selectedSource.id) },
+                                                        modifier = Modifier.width(156.dp),
+                                                        onHoverPrefetch = { repository.prefetchDetails(selectedSource, item.url) },
+                                                    )
+                                                }
                                             }
                                         }
                                     } else {
@@ -2102,8 +2122,17 @@ fun MediaPosterCard(
     ) {
         Column {
             Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
+                val context = LocalPlatformContext.current
+                val posterRequest = remember(item.posterUrl, context) {
+                    ImageRequest.Builder(context)
+                        .data(item.posterUrl)
+                        .size(300, 450)
+                        .precision(Precision.INEXACT)
+                        .crossfade(true)
+                        .build()
+                }
                 AsyncImage(
-                    model = item.posterUrl,
+                    model = posterRequest,
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
