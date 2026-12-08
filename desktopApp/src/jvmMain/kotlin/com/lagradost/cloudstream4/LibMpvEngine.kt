@@ -314,10 +314,17 @@ internal class MpvPlayerController private constructor(
         if (released.get()) return false
         api.mpv_set_option_string(handle, "vo", "gpu")
         api.mpv_set_option_string(handle, "gpu-api", "d3d11")
-        api.mpv_set_option_string(handle, "hwdec", "d3d11va,auto-safe")
-        api.mpv_set_option_string(handle, "video-sync", "display-resample")
+        api.mpv_set_option_string(handle, "gpu-shader-cache", "yes")
+        api.mpv_set_option_string(handle, "hwdec", "d3d11va,nvdec,dxva2,auto-safe")
+        api.mpv_set_option_string(handle, "hwdec-codecs", "all")
+        api.mpv_set_option_string(handle, "vd-lavc-threads", "0")
+        api.mpv_set_option_string(handle, "scale", "bilinear")
+        api.mpv_set_option_string(handle, "cscale", "bilinear")
+        api.mpv_set_option_string(handle, "dscale", "mitchell")
+        api.mpv_set_option_string(handle, "deband", "no")
+        api.mpv_set_option_string(handle, "video-sync", "audio")
         api.mpv_set_option_string(handle, "d3d11-sync-interval", "1")
-        api.mpv_set_option_string(handle, "swapchain-depth", "3")
+        api.mpv_set_option_string(handle, "swapchain-depth", "4")
         api.mpv_set_option_string(handle, "framedrop", "vo")
         api.mpv_set_option_string(handle, "keep-open", "yes")
         api.mpv_set_option_string(handle, "osc", "no")
@@ -331,14 +338,14 @@ internal class MpvPlayerController private constructor(
         api.mpv_set_option_string(handle, "cursor-autohide-fs-only", "no")
         api.mpv_set_option_string(handle, "ytdl", "no")
         api.mpv_set_option_string(handle, "cache", "yes")
-        val cacheSecs = (cacheMs / 1000.0).coerceAtLeast(1.0)
+        val cacheSecs = (cacheMs / 1000.0).coerceAtLeast(10.0)
         api.mpv_set_option_string(handle, "cache-secs", cacheSecs.toString())
-        api.mpv_set_option_string(handle, "demuxer-readahead-secs", "20")
+        api.mpv_set_option_string(handle, "demuxer-readahead-secs", "25")
         api.mpv_set_option_string(handle, "cache-pause-wait", "1")
-        api.mpv_set_option_string(handle, "stream-buffer-size", "4MiB")
+        api.mpv_set_option_string(handle, "stream-buffer-size", "16MiB")
         api.mpv_set_option_string(handle, "hr-seek", "default")
-        api.mpv_set_option_string(handle, "demuxer-max-bytes", "150MiB")
-        api.mpv_set_option_string(handle, "demuxer-max-back-bytes", "50MiB")
+        api.mpv_set_option_string(handle, "demuxer-max-bytes", "256MiB")
+        api.mpv_set_option_string(handle, "demuxer-max-back-bytes", "64MiB")
         api.mpv_set_option_string(handle, "user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
 
         val rc = api.mpv_initialize(handle)
@@ -433,6 +440,12 @@ internal class MpvPlayerController private constructor(
 
     fun setPaused(paused: Boolean) {
         if (released.get()) return
+        if (!paused && isEofReached()) {
+            val pos = getTimeMs()
+            val dur = getDurationMs()
+            val target = if (dur > 5_000L && pos >= dur - 2_000L) 0L else (pos - 500L).coerceAtLeast(0L)
+            seekToMs(target)
+        }
         setFlagProperty("pause", paused)
     }
 
@@ -483,16 +496,18 @@ internal class MpvPlayerController private constructor(
 
     fun setSubtitleTrack(id: Int) {
         if (released.get()) return
-        if (id <= 0) {
-            setStringProperty("sid", "no")
-        } else {
-            setInt64Property("sid", id.toLong())
-        }
+        setStringProperty("sid", if (id <= 0) "no" else id.toString())
     }
 
     fun addExternalSubtitle(pathOrUrl: String) {
         if (released.get()) return
-        command("sub-add", pathOrUrl, "select")
+        @Suppress("UNCHECKED_CAST")
+        val terminated = arrayOfNulls<String>(4).apply {
+            this[0] = "sub-add"
+            this[1] = pathOrUrl
+            this[2] = "select"
+        } as Array<String>
+        api.mpv_command_async(handle, 0L, StringArray(terminated))
     }
 
     fun setSubtitleDelaySeconds(seconds: Double) {

@@ -186,6 +186,22 @@ fun DesktopInbuiltPlayerScreen(
     var fallbackNotice by remember { mutableStateOf<String?>(null) }
     var osdMessage by remember { mutableStateOf<String?>(null) }
     var nextEpisodeCountdown by remember { mutableStateOf<Int?>(null) }
+    var lastTrackSwitchPosMs by remember { mutableLongStateOf(-1L) }
+    var lastTrackSwitchAtMs by remember { mutableLongStateOf(0L) }
+    var lastKnownPlayingPosMs by remember(request) { mutableLongStateOf(0L) }
+    var lastRecoveryReloadAtMs by remember { mutableLongStateOf(0L) }
+
+    fun markTrackSwitch() {
+        val pos = if (currentTimeMs > 0L && (totalTimeMs <= 0L || currentTimeMs < totalTimeMs - 5_000L)) {
+            currentTimeMs
+        } else {
+            lastKnownPlayingPosMs
+        }
+        if (pos > 0L) {
+            lastTrackSwitchPosMs = pos
+            lastTrackSwitchAtMs = System.currentTimeMillis()
+        }
+    }
 
     var lastPointerScreenPos by remember { mutableStateOf(runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()) }
 
@@ -428,9 +444,6 @@ fun DesktopInbuiltPlayerScreen(
         mp.onBufferingChanged = { buffering -> isBuffering = buffering }
         mp.onEndReached = {
             isPlaying = false
-            if (currentEpIndex in 0 until request.episodes.lastIndex) {
-                nextEpisodeCountdown = 5
-            }
         }
         mp.onError = {
             val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
@@ -472,25 +485,21 @@ fun DesktopInbuiltPlayerScreen(
         if (!mpvInitialized) return@LaunchedEffect
         while (true) {
             delay(250)
-            val dur = mp.getDurationMs()
-            if (dur > 0L) {
-                totalTimeMs = dur
-                if (!fileLoaded) fileLoaded = true
-            }
-            if (!isSeeking) {
-                val pos = mp.getTimeMs()
-                currentTimeMs = pos
-                if (dur > 0L) {
-                    seekSliderPos = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            if (fileLoaded && playerError == null) {
+                val dur = mp.getDurationMs()
+                if (dur > 0L) totalTimeMs = dur
+                if (!isSeeking) {
+                    val pos = mp.getTimeMs()
+                    currentTimeMs = pos
+                    if (dur > 5_000L && pos in 1L until (dur - 5_000L)) {
+                        lastKnownPlayingPosMs = pos
+                    }
+                    if (dur > 0L) {
+                        seekSliderPos = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    }
                 }
-            }
-            if (playerError == null && dur > 0L) {
                 isBuffering = mp.isBuffering()
-                val eof = mp.isEofReached()
-                isPlaying = !mp.isPaused() && !eof
-                if (eof && currentEpIndex in 0 until request.episodes.lastIndex && nextEpisodeCountdown == null) {
-                    nextEpisodeCountdown = 5
-                }
+                isPlaying = !mp.isPaused() && !mp.isEofReached()
             } else {
                 isBuffering = playerError == null && !fileLoaded
                 isPlaying = false
@@ -558,9 +567,45 @@ fun DesktopInbuiltPlayerScreen(
 
     fun togglePlayPause() {
         val mp = mpvController ?: return
-        val nextPaused = !mp.isPaused()
-        mp.setPaused(nextPaused)
-        isPlaying = !nextPaused
+        scope.launch(Dispatchers.IO) {
+            if (mp.isEofReached()) {
+                val target = if (totalTimeMs > 5_000L && lastKnownPlayingPosMs in 1L until (totalTimeMs - 5_000L)) {
+                    lastKnownPlayingPosMs
+                } else {
+                    0L
+                }
+                mp.seekToMs(target)
+                mp.setPaused(false)
+                delay(400)
+                if (mp.isEofReached()) {
+                    val streamUrl = if (
+                        activeLink.isDash ||
+                        (activeLink.isM3u8 && activeLink.referer.isBlank() && activeLink.headers.isEmpty())
+                    ) {
+                        activeLink.url
+                    } else {
+                        LocalStreamProxy.registerStream(activeLink)
+                    }
+                    val useDirectHeaders = streamUrl == activeLink.url
+                    mp.play(
+                        url = streamUrl,
+                        referer = if (useDirectHeaders) activeLink.referer else "",
+                        headers = if (useDirectHeaders) activeLink.headers else emptyMap(),
+                        startSeconds = (target / 1000L).coerceAtLeast(0L),
+                        subtitleUrl = activeSubtitle?.url?.takeIf { it.isNotBlank() },
+                    )
+                    mp.setVolume(if (isMuted) 0 else volume)
+                    mp.setSpeed(playbackRate)
+                    mp.setAspectRatio(aspectMode.vlcRatio)
+                }
+                currentTimeMs = target
+                isPlaying = true
+            } else {
+                val nextPaused = !mp.isPaused()
+                isPlaying = !nextPaused
+                mp.setPaused(nextPaused)
+            }
+        }
     }
 
     fun seekBy(deltaMs: Long) {
@@ -1081,26 +1126,13 @@ fun DesktopInbuiltPlayerScreen(
                             FilterChip(
                                 selected = selectedAudioTrackId == track.id,
                                 onClick = {
+                                    markTrackSwitch()
                                     selectedAudioTrackId = track.id
-                                    mpvController?.setAudioTrack(track.id)
+                                    scope.launch(Dispatchers.IO) { mpvController?.setAudioTrack(track.id) }
                                 },
                                 label = { Text(track.displayName()) },
                             )
                         }
-                    }
-                }
-
-                Text("Preferred Subtitle Language", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Auto", "English", "Hindi", "Off").forEach { langOpt ->
-                        FilterChip(
-                            selected = preferredSubLang.equals(langOpt, ignoreCase = true),
-                            onClick = {
-                                preferredSubLang = langOpt
-                                preferredSubLangPref.set(langOpt)
-                            },
-                            label = { Text(langOpt) },
-                        )
                     }
                 }
 
@@ -1129,28 +1161,33 @@ fun DesktopInbuiltPlayerScreen(
                     }
                 }
 
-                Text("Embedded Subtitles", style = MaterialTheme.typography.labelLarge)
+                Text("Subtitles", style = MaterialTheme.typography.labelLarge)
                 if (subtitleTracks.isEmpty() && currentSubtitles.isEmpty()) {
                     Text("No subtitle tracks loaded", style = MaterialTheme.typography.bodySmall)
                 }
+                val duplicateSubLabels = subtitleTracks.groupingBy { it.displayName() }.eachCount()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = selectedSubtitleTrackId == -1 && activeSubtitle == null,
                         onClick = {
+                            markTrackSwitch()
                             selectedSubtitleTrackId = -1
                             activeSubtitle = null
-                            mpvController?.setSubtitleTrack(-1)
+                            scope.launch(Dispatchers.IO) { mpvController?.setSubtitleTrack(-1) }
                         },
                         label = { Text("Off") },
                     )
                     subtitleTracks.forEach { track ->
+                        val baseLabel = track.displayName()
+                        val trackLabel = if ((duplicateSubLabels[baseLabel] ?: 0) > 1) "$baseLabel #${track.id}" else baseLabel
                         FilterChip(
                             selected = selectedSubtitleTrackId == track.id,
                             onClick = {
+                                markTrackSwitch()
                                 selectedSubtitleTrackId = track.id
-                                mpvController?.setSubtitleTrack(track.id)
+                                scope.launch(Dispatchers.IO) { mpvController?.setSubtitleTrack(track.id) }
                             },
-                            label = { Text(track.displayName()) },
+                            label = { Text(trackLabel) },
                         )
                     }
                     OutlinedButton(
@@ -1162,6 +1199,7 @@ fun DesktopInbuiltPlayerScreen(
                                     if (currentSubtitles.none { it.url == localSub.url }) {
                                         currentSubtitles = currentSubtitles + localSub
                                     }
+                                    markTrackSwitch()
                                     activeSubtitle = localSub
                                     mpvController?.addExternalSubtitle(file.absolutePath)
                                 }
@@ -1180,6 +1218,7 @@ fun DesktopInbuiltPlayerScreen(
                             FilterChip(
                                 selected = activeSubtitle?.url == sub.url,
                                 onClick = {
+                                    markTrackSwitch()
                                     activeSubtitle = sub
                                     mpvController?.addExternalSubtitle(sub.url)
                                 },
@@ -1281,6 +1320,7 @@ fun DesktopInbuiltPlayerScreen(
                                                 if (currentSubtitles.none { it.url == subFile.url }) {
                                                     currentSubtitles = currentSubtitles + subFile
                                                 }
+                                                markTrackSwitch()
                                                 activeSubtitle = subFile
                                                 mpvController?.addExternalSubtitle(srtFile.absolutePath)
                                                 onlineSubStatus = "Applied: ${srtFile.name}"
