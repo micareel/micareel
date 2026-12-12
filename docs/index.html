@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MicaReel — CloudStream for Windows 11 (Desktop App)</title>
+  <title>MicaReel — Windows 11 & Android (Beta) Media Player</title>
   <link rel="icon" type="image/png" href="favicon.png" />
   <link rel="canonical" href="https://micareel.github.io/micareel/" />
-  <meta name="description" content="MicaReel is CloudStream for Windows 11 — a native Fluent desktop media & .cs3 extension player with inbuilt VLCJ playback, DNS-over-HTTPS, and IDM/FDM download integration." />
+  <meta name="description" content="MicaReel is a native Windows 11 Fluent & Android (Beta) media & .cs3 extension player with inbuilt libmpv/Media3 playback, DNS-over-HTTPS, and IDM/FDM download integration." />
   <meta name="keywords" content="MicaReel, CloudStream for Windows, CloudStream Windows 11, CloudStream Desktop, CloudStream PC, cs3 extensions Windows, Windows 11 media player" />
   <meta name="robots" content="index, follow" />
   <meta property="og:title" content="MicaReel — CloudStream for Windows 11" />
@@ -567,6 +567,9 @@
           <a id="hero-download-btn" class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest/download/MicaReel-Setup-1.0.0.exe">
             Download for Windows (.exe)
           </a>
+          <a class="btn" id="hero-apk-btn" href="https://github.com/micareel/micareel/releases/latest" target="_blank" rel="noopener">
+            📱 Android APK (Beta)
+          </a>
           <a class="btn" href="https://github.com/micareel/micareel" target="_blank" rel="noopener">
             View Source on GitHub
           </a>
@@ -823,7 +826,7 @@
 
   <footer>
     <div class="container" style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px;">
-      <span>© <span id="year"></span> MicaReel • Windows 11 Desktop</span>
+      <span>© <span id="year"></span> MicaReel • Windows 11 & Android (Beta)</span>
       <span>
         <a href="https://discord.gg/eZ4xN6TCF" target="_blank" rel="noopener">Discord</a>
         &nbsp;·&nbsp;
@@ -922,6 +925,7 @@
 
         const latest = published.find((r) => !r.prerelease) || published[0];
         const latestExe = (latest.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".exe"));
+        const latestApk = (latest.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
         if (latestExe && latestExe.browser_download_url) {
           const heroBtn = document.getElementById("hero-download-btn");
           const cardBtn = document.getElementById("card-download-btn");
@@ -931,12 +935,20 @@
             cardBtn.textContent = "⬇ Download " + latestExe.name;
           }
         }
+        if (latestApk && latestApk.browser_download_url) {
+          const heroApkBtn = document.getElementById("hero-apk-btn");
+          if (heroApkBtn) {
+            heroApkBtn.href = latestApk.browser_download_url;
+            heroApkBtn.textContent = "📱 Download Android Beta (" + latestApk.name + ")";
+          }
+        }
 
         if (!listEl) return;
         listEl.innerHTML = "";
         published.forEach((rel, idx) => {
           const isLatest = rel.id === latest.id || idx === 0;
           const exeAsset = (rel.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".exe"));
+          const apkAsset = (rel.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
           const dateStr = rel.published_at ? new Date(rel.published_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
 
           const row = document.createElement("div");
@@ -974,6 +986,16 @@
             dl.href = exeAsset.browser_download_url;
             dl.textContent = "⬇ " + exeAsset.name;
             right.appendChild(dl);
+          }
+
+          if (apkAsset && apkAsset.browser_download_url) {
+            const apkDl = document.createElement("a");
+            apkDl.className = "btn";
+            apkDl.style.padding = "7px 14px";
+            apkDl.style.fontSize = "0.84rem";
+            apkDl.href = apkAsset.browser_download_url;
+            apkDl.textContent = "📱 " + apkAsset.name + " (Beta)";
+            right.appendChild(apkDl);
           }
 
           const notes = document.createElement("a");

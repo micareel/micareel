@@ -18,4 +18,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "MicaReel"
-include(":app", ":shared", ":library", ":docs", ":desktopApp")
+include(":app", ":shared", ":library", ":docs", ":desktopApp", ":androidApp")
