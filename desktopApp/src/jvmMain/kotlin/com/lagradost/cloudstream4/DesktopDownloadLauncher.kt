@@ -7,6 +7,7 @@ import java.io.File
 import java.net.URI
 
 enum class WindowsDownloaderType(val displayName: String) {
+    Inbuilt("MicaReel"),
     Idm("Internet Download Manager (IDM)"),
     Fdm("Free Download Manager (FDM)"),
     Custom("Custom Downloader (.exe)"),
@@ -32,7 +33,7 @@ object DesktopDownloadLauncher {
     }
 
     fun detectAvailableDownloaders(): List<DetectedDownloader> {
-        val detected = mutableListOf<DetectedDownloader>()
+        val detected = mutableListOf(DetectedDownloader(WindowsDownloaderType.Inbuilt, null))
 
         findExecutable("IDMan.exe", listOf(
             "C:\\Program Files (x86)\\Internet Download Manager\\IDMan.exe",
@@ -60,7 +61,7 @@ object DesktopDownloadLauncher {
      * MicaReel has to stay open until such a download finishes.
      */
     fun needsProxy(downloader: DetectedDownloader, link: ExtractorLink): Boolean =
-        downloader.type != WindowsDownloaderType.Browser &&
+        downloader.type != WindowsDownloaderType.Browser && downloader.type != WindowsDownloaderType.Inbuilt &&
             link.type == ExtractorLinkType.VIDEO &&
             (link.referer.isNotBlank() || link.headers.isNotEmpty())
 
@@ -82,6 +83,8 @@ object DesktopDownloadLauncher {
         }
 
         when (downloader.type) {
+            // Handled by DesktopDownloads
+            WindowsDownloaderType.Inbuilt -> Unit
             WindowsDownloaderType.Idm -> {
                 val exe = downloader.executablePath ?: error("IDMan.exe not found")
                 ProcessBuilder(

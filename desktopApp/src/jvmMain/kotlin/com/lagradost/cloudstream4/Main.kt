@@ -95,6 +95,8 @@ enum class DesktopTab(
     Search("Search", "⌕", "Ctrl+2"),
     Extensions("Extensions", "⊞", "Ctrl+3"),
     Library("Library", "★", "Ctrl+4"),
+    History("History", "◷", "Ctrl+H"),
+    Downloads("Downloads", "⬇", "Ctrl+J"),
     Settings("Settings", "⚙", "Ctrl+5"),
 }
 
@@ -182,6 +184,8 @@ fun main(args: Array<String>) {
                     Key.Two, Key.F -> { activeTab = DesktopTab.Search; selectedMedia = null; true }
                     Key.Three -> { activeTab = DesktopTab.Extensions; selectedMedia = null; true }
                     Key.Four -> { activeTab = DesktopTab.Library; selectedMedia = null; true }
+                    Key.H -> { activeTab = DesktopTab.History; selectedMedia = null; true }
+                    Key.J -> { activeTab = DesktopTab.Downloads; selectedMedia = null; true }
                     Key.Five, Key.Comma -> { activeTab = DesktopTab.Settings; selectedMedia = null; true }
                     Key.B -> { sidebarExpanded = !sidebarExpanded; true }
                     else -> false
@@ -278,6 +282,22 @@ fun main(args: Array<String>) {
         val selectedSourceId = selectedSourcePref.collectPreferenceState()
         val selectedSource = remember(availableSources, selectedSourceId) {
             availableSources.firstOrNull { it.id == selectedSourceId }
+        }
+        val mergeShowsPref = remember { FilePreferenceStore().getBoolean(MERGE_SHOWS_PREFERENCE, true) }
+
+        fun openDetails(item: SearchResponse, sourceId: String?) {
+            val itemSource = availableSources.firstOrNull { it.id == sourceId } ?: selectedSource
+            when {
+                // Merged shows do not belong to one source, so the selected source stays as it is
+                MergedShowId.isMergedUrl(item.url) -> selectedMedia = item
+                // TMDB can not play anything itself, but the installed extensions can
+                itemSource is DesktopSource.Tmdb && availableSources.size > 1 && mergeShowsPref.get() ->
+                    selectedMedia = mediaRepository.merged.showFor(itemSource, item)
+                else -> {
+                    if (sourceId != null) selectedSourcePref.set(sourceId)
+                    selectedMedia = item
+                }
+            }
         }
         val themeName = appSettings.ui.theme.collectPreferenceState()
         val primaryColorName = appSettings.ui.primaryColor.collectPreferenceState()
@@ -409,7 +429,12 @@ fun main(args: Array<String>) {
                                     )
                                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                         val currentMedia = selectedMedia
-                                        val navKey = if (currentMedia != null && selectedSource != null) {
+                                        val detailsSource = if (currentMedia != null && MergedShowId.isMergedUrl(currentMedia.url)) {
+                                            DesktopSource.AllSources
+                                        } else {
+                                            selectedSource
+                                        }
+                                        val navKey = if (currentMedia != null && detailsSource != null) {
                                             "details:${currentMedia.url}"
                                         } else {
                                             "tab:${activeTab.name}"
@@ -422,17 +447,14 @@ fun main(args: Array<String>) {
                                             },
                                             label = "DesktopContentTransition",
                                         ) { _ ->
-                                            if (currentMedia != null && selectedSource != null) {
+                                            if (currentMedia != null && detailsSource != null) {
                                                 DesktopMediaDetailsView(
                                                     selectedItem = currentMedia,
-                                                    selectedSource = selectedSource,
+                                                    selectedSource = detailsSource,
                                                     repository = mediaRepository,
                                                     libraryStore = libraryStore,
                                                     onBack = { selectedMedia = null },
-                                                    onOpenDetails = { item, sourceId ->
-                                                        if (sourceId != null) selectedSourcePref.set(sourceId)
-                                                        selectedMedia = item
-                                                    },
+                                                    onOpenDetails = ::openDetails,
                                                     onPlayInbuilt = { activePlayerRequest = it },
                                                     onSearchActor = { actorName ->
                                                         pendingSearchQuery = actorName
@@ -449,10 +471,7 @@ fun main(args: Array<String>) {
                                                         selectedSource = selectedSource,
                                                         onSelectSource = { selectedSourcePref.set(it.id) },
                                                         onOpenExtensions = { activeTab = DesktopTab.Extensions },
-                                                        onOpenDetails = { item, sourceId ->
-                                                            if (sourceId != null) selectedSourcePref.set(sourceId)
-                                                            selectedMedia = item
-                                                        },
+                                                        onOpenDetails = ::openDetails,
                                                     )
                                                     DesktopTab.Search -> DesktopSearchScreen(
                                                         repository = mediaRepository,
@@ -460,10 +479,7 @@ fun main(args: Array<String>) {
                                                         selectedSource = selectedSource,
                                                         onSelectSource = { selectedSourcePref.set(it.id) },
                                                         onOpenExtensions = { activeTab = DesktopTab.Extensions },
-                                                        onOpenDetails = { item, sourceId ->
-                                                            if (sourceId != null) selectedSourcePref.set(sourceId)
-                                                            selectedMedia = item
-                                                        },
+                                                        onOpenDetails = ::openDetails,
                                                         initialQuery = pendingSearchQuery,
                                                         onConsumeInitialQuery = { pendingSearchQuery = null },
                                                     )
@@ -473,8 +489,40 @@ fun main(args: Array<String>) {
                                                     DesktopTab.Library -> DesktopLibraryScreen(
                                                         libraryStore = libraryStore,
                                                         onOpenItem = { item, sourceId ->
-                                                            selectedSourcePref.set(sourceId)
+                                                            if (!MergedShowId.isMergedUrl(item.url)) selectedSourcePref.set(sourceId)
                                                             selectedMedia = item
+                                                        },
+                                                    )
+                                                    DesktopTab.History -> DesktopHistoryScreen(
+                                                        libraryStore = libraryStore,
+                                                        onOpenItem = { item, sourceId -> openDetails(item, sourceId) },
+                                                    )
+                                                    DesktopTab.Downloads -> DesktopDownloadsScreen(
+                                                        downloads = mediaRepository.downloads,
+                                                        onPlay = { show, download ->
+                                                            val links = mediaRepository.downloads.localLinks(download.sourceId, download.data)
+                                                            val link = links?.links?.firstOrNull()
+                                                            if (link != null) {
+                                                                activePlayerRequest = InbuiltPlayerRequest(
+                                                                    title = if (download.episodeIndex >= 0) "${show.name} • ${download.title}" else show.name,
+                                                                    links = links.links,
+                                                                    subtitles = links.subtitles,
+                                                                    initialLink = link,
+                                                                    initialSubtitle = links.subtitles.firstOrNull(),
+                                                                    seriesName = show.name.takeIf { download.episodeIndex >= 0 },
+                                                                    episodes = show.toEpisodes(),
+                                                                    currentEpisodeIndex = download.episodeIndex,
+                                                                    source = availableSources.firstOrNull { it.id == download.sourceId }
+                                                                        ?: if (download.sourceId == DesktopSource.AllSources.id) {
+                                                                            DesktopSource.AllSources
+                                                                        } else {
+                                                                            // The extension was removed, the file still plays
+                                                                            val name = download.sourceId.removePrefix("cs3:")
+                                                                            DesktopSource.AndroidCs3Plugin(name, name, null, "")
+                                                                        },
+                                                                    mediaItem = show.toSearchResponse(),
+                                                                )
+                                                            }
                                                         },
                                                     )
                                                     DesktopTab.Settings -> Column(modifier = Modifier.fillMaxSize()) {

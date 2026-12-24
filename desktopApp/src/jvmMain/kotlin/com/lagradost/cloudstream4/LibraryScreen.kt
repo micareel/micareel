@@ -15,9 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,7 +47,6 @@ import com.lagradost.cloudstream3.SearchResponse
 
 private enum class LibrarySection(val label: String) {
     Bookmarks("Bookmarks"),
-    History("Watch History"),
     Collections("Collections"),
 }
 
@@ -80,24 +77,10 @@ fun DesktopLibraryScreen(
                     label = { Text("★ Bookmarks (${state.bookmarks.size})") },
                 )
                 FilterChip(
-                    selected = section == LibrarySection.History,
-                    onClick = { section = LibrarySection.History },
-                    label = { Text("◷ Watch History (${state.history.size})") },
-                )
-                FilterChip(
                     selected = section == LibrarySection.Collections,
                     onClick = { section = LibrarySection.Collections },
                     label = { Text("▤ Collections (${state.collections.size})") },
                 )
-            }
-
-            if (section == LibrarySection.History && state.history.isNotEmpty()) {
-                OutlinedButton(
-                    onClick = { libraryStore.clearHistory() },
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("Clear History")
-                }
             }
         }
 
@@ -109,10 +92,10 @@ fun DesktopLibraryScreen(
                         subtitle = "Open any movie or TV series and click '☆ Bookmark' to save it locally on Windows.",
                     )
                 } else {
-                    LazyVerticalGrid(
+                    ScrollGrid(
                         columns = GridCells.Adaptive(minSize = 170.dp),
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(bottom = 16.dp),
+                        contentPadding = PaddingValues(end = 16.dp, bottom = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
@@ -144,28 +127,6 @@ fun DesktopLibraryScreen(
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-            }
-
-            LibrarySection.History -> {
-                if (state.history.isEmpty()) {
-                    EmptyLibraryCard(
-                        title = "No Watch History Yet",
-                        subtitle = "Videos you play in the Inbuilt Player will automatically appear here with resume progress.",
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(state.history, key = { it.url }) { entry ->
-                            HistoryRowCard(
-                                entry = entry,
-                                onOpen = { onOpenItem(entry.toSearchResponse(), entry.sourceId) },
-                                onRemove = { libraryStore.removeHistory(entry.url) },
-                            )
                         }
                     }
                 }
@@ -228,10 +189,10 @@ fun DesktopLibraryScreen(
                         subtitle = "Open any movie or series and click '+ List' to add it to $selectedCollection.",
                     )
                 } else {
-                    LazyVerticalGrid(
+                    ScrollGrid(
                         columns = GridCells.Adaptive(minSize = 170.dp),
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(bottom = 16.dp),
+                        contentPadding = PaddingValues(end = 16.dp, bottom = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
@@ -272,75 +233,6 @@ fun DesktopLibraryScreen(
 }
 
 @Composable
-private fun HistoryRowCard(
-    entry: WatchHistoryEntry,
-    onOpen: () -> Unit,
-    onRemove: () -> Unit,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AsyncImage(
-                model = entry.posterUrl,
-                contentDescription = entry.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .width(64.dp)
-                    .aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = entry.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val subtitle = buildList {
-                    add(entry.sourceName)
-                    entry.episodeTitle?.takeIf { it.isNotBlank() }?.let { add(it) }
-                }.joinToString(" • ")
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (entry.durationMs > 0) {
-                    val progress = (entry.positionMs.toFloat() / entry.durationMs.toFloat()).coerceIn(0f, 1f)
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        text = "${formatHistoryTime(entry.positionMs)} / ${formatHistoryTime(entry.durationMs)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            OutlinedButton(onClick = onRemove, shape = RoundedCornerShape(8.dp)) {
-                Text("Remove")
-            }
-        }
-    }
-}
-
-@Composable
 private fun EmptyLibraryCard(title: String, subtitle: String) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Card(
@@ -357,18 +249,5 @@ private fun EmptyLibraryCard(title: String, subtitle: String) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-    }
-}
-
-private fun formatHistoryTime(ms: Long): String {
-    if (ms <= 0L) return "00:00"
-    val totalSec = ms / 1000L
-    val sec = totalSec % 60
-    val min = (totalSec / 60) % 60
-    val hrs = totalSec / 3600
-    return if (hrs > 0) {
-        String.format("%d:%02d:%02d", hrs, min, sec)
-    } else {
-        String.format("%02d:%02d", min, sec)
     }
 }

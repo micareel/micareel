@@ -31,6 +31,9 @@ kotlin {
             implementation(project(":shared"))
             implementation(project(":library"))
         }
+        jvmTest.dependencies {
+            implementation(libs.kotlin.test)
+        }
     }
 }
 

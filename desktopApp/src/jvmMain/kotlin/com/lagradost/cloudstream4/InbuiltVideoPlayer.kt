@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -115,6 +114,9 @@ enum class PlayerDialogType {
     Shortcuts,
 }
 
+/** Movies and episodes are never this short. */
+private const val PLACEHOLDER_CLIP_MS = 60_000L
+
 data class InbuiltPlayerRequest(
     val title: String,
     val links: List<ExtractorLink>,
@@ -126,6 +128,8 @@ data class InbuiltPlayerRequest(
     val currentEpisodeIndex: Int = -1,
     val source: DesktopSource? = null,
     val mediaItem: SearchResponse? = null,
+    /** Set for merged shows. More links can arrive during playback. */
+    val linkSession: MergedLinkSession? = null,
 ) {
     val hasPreviousEpisode: Boolean get() = currentEpisodeIndex > 0
     val hasNextEpisode: Boolean get() = currentEpisodeIndex in 0 until episodes.lastIndex
@@ -150,7 +154,28 @@ fun DesktopInbuiltPlayerScreen(
     var currentLinks by remember(request) { mutableStateOf(request.links) }
     var currentSubtitles by remember(request) { mutableStateOf(request.subtitles) }
     var activeLink by remember(request) { mutableStateOf(request.initialLink) }
-    var activeSubtitle by remember(request) { mutableStateOf(request.initialSubtitle) }
+    val showUrl = request.mediaItem?.url
+    fun savedChoice(): TrackChoice? = showUrl?.let { libraryStore.getTrackChoice(it) }
+
+    /** The subtitle file to start with: what the viewer chose for this show before, else [default]. */
+    fun startSubtitle(files: List<SubtitleFile>, episodeIndex: Int, default: SubtitleFile?): SubtitleFile? {
+        val choice = savedChoice() ?: return default
+        if (choice.subtitlesOff) return null
+        val saved = choice.subtitle ?: return default
+        if (saved.localFile != null && saved.localEpisode == episodeIndex && File(saved.localFile).isFile) {
+            @Suppress("DEPRECATION_ERROR", "DEPRECATION")
+            return SubtitleFile(lang = saved.title, url = saved.localFile)
+        }
+        return TrackChoices.subtitleFile(files, choice, episodeIndex) ?: default
+    }
+    // Another subtitle than the first one was picked before the player was opened
+    val pickedBeforeStart = request.initialSubtitle != request.subtitles.firstOrNull()
+    var activeSubtitle by remember(request) {
+        mutableStateOf(
+            if (pickedBeforeStart) request.initialSubtitle
+            else startSubtitle(request.subtitles, request.currentEpisodeIndex, request.initialSubtitle)
+        )
+    }
     var currentEpIndex by remember(request) { mutableIntStateOf(request.currentEpisodeIndex) }
 
     var isPlaying by remember { mutableStateOf(false) }
@@ -184,8 +209,16 @@ fun DesktopInbuiltPlayerScreen(
     var activeDialog by remember { mutableStateOf(PlayerDialogType.None) }
     var triedUrls by remember(request) { mutableStateOf(setOf(request.initialLink.url)) }
     var fallbackNotice by remember { mutableStateOf<String?>(null) }
+    var linkSession by remember(request) { mutableStateOf(request.linkSession) }
+    var waitingForLink by remember(request) { mutableStateOf(false) }
+    var loadingEpisode by remember(request) { mutableStateOf(false) }
+    var pickedByUser by remember(request) { mutableStateOf<String?>(null) }
     var osdMessage by remember { mutableStateOf<String?>(null) }
     var nextEpisodeCountdown by remember { mutableStateOf<Int?>(null) }
+    var creditsDismissed by remember(request) { mutableStateOf(false) }
+    var countdownCancelled by remember(request) { mutableStateOf(false) }
+    var chapterSegments by remember(request) { mutableStateOf<List<SkipSegment>>(emptyList()) }
+    var onlineSegments by remember(request) { mutableStateOf<List<SkipSegment>>(emptyList()) }
     var lastTrackSwitchPosMs by remember { mutableLongStateOf(-1L) }
     var lastTrackSwitchAtMs by remember { mutableLongStateOf(0L) }
     var lastKnownPlayingPosMs by remember(request) { mutableLongStateOf(0L) }
@@ -219,6 +252,34 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
+    fun saveAudioChoice(track: MpvTrack, all: List<MpvTrack>) {
+        val url = showUrl ?: return
+        libraryStore.updateTrackChoice(url) {
+            it.copy(audio = SavedTrack(track.title, track.lang, all.indexOfFirst { t -> t.id == track.id }, all.size))
+        }
+    }
+
+    /** Null means subtitles off */
+    fun saveSubtitleChoice(subtitle: SavedTrack?) {
+        val url = showUrl ?: return
+        libraryStore.updateTrackChoice(url) { it.copy(subtitle = subtitle, subtitlesOff = subtitle == null) }
+    }
+
+    fun saveSubtitleFileChoice(file: SubtitleFile) {
+        val isLocal = File(file.url).isAbsolute && File(file.url).isFile
+        saveSubtitleChoice(
+            SavedTrack(
+                title = file.lang,
+                localFile = file.url.takeIf { isLocal },
+                localEpisode = if (isLocal) currentEpIndex else -1,
+            )
+        )
+    }
+
+    LaunchedEffect(request) {
+        if (pickedBeforeStart) request.initialSubtitle?.let { saveSubtitleFileChoice(it) } ?: saveSubtitleChoice(null)
+    }
+
     // Auto-save Watch History every 5 seconds while playing
     LaunchedEffect(isPlaying, currentEpIndex, currentTitle) {
         val item = request.mediaItem ?: return@LaunchedEffect
@@ -233,6 +294,7 @@ fun DesktopInbuiltPlayerScreen(
                     episodeIndex = currentEpIndex,
                     positionMs = currentTimeMs,
                     durationMs = totalTimeMs,
+                    episodeCount = request.episodes.size,
                 )
             }
         }
@@ -341,10 +403,72 @@ fun DesktopInbuiltPlayerScreen(
         videoCanvas.cursor = if (hideCursor) blankCursor else java.awt.Cursor.getDefaultCursor()
     }
 
+    fun linkLabel(link: ExtractorLink): String =
+        listOfNotNull(linkSession?.sourceOf(link.url)?.displayName, link.name.ifBlank { link.source }).joinToString(": ")
+
+    /** Moves on to the next source, or waits for one while other extensions are still being asked. */
+    fun tryNextLink(reason: String, failMessage: String) {
+        val session = linkSession
+        // While waiting, the failure of the current link was already counted
+        if (!waitingForLink) session?.reportResult(activeLink.url, worked = false)
+        val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
+        when {
+            nextLink != null -> {
+                waitingForLink = false
+                triedUrls = triedUrls + nextLink.url
+                isBuffering = true
+                playerError = null
+                fallbackNotice = "$reason${linkLabel(nextLink)} (${triedUrls.size}/${currentLinks.size})..."
+                if (session != null) activeSubtitle = session.subtitlesFor(nextLink.url).let { startSubtitle(it, currentEpIndex, it.firstOrNull()) }
+                activeLink = nextLink
+            }
+            session != null && !session.finished.value -> {
+                waitingForLink = true
+                isBuffering = true
+                playerError = null
+                fallbackNotice = "Looking for another source..."
+            }
+            else -> {
+                waitingForLink = false
+                isBuffering = false
+                isPlaying = false
+                fallbackNotice = null
+                playerError = failMessage
+            }
+        }
+    }
+
+    // Merged shows: add the links of slower extensions as they arrive
+    LaunchedEffect(linkSession) {
+        val session = linkSession ?: return@LaunchedEffect
+        kotlinx.coroutines.flow.combine(session.links, session.finished) { links, finished -> links to finished }
+            .collect { (links, finished) ->
+                currentLinks = links.map { it.link }
+                currentSubtitles = (currentSubtitles + session.subtitlesFor(activeLink.url)).distinctBy { it.url }
+                if (waitingForLink && (finished || currentLinks.any { it.url !in triedUrls })) {
+                    tryNextLink("Trying ", "None of the ${currentLinks.size} links worked. No other extension has this one.")
+                }
+            }
+    }
+    // Counts as working only after a few seconds, so that placeholder clips do not
+    LaunchedEffect(linkSession, activeLink, fileLoaded) {
+        if (linkSession == null || !fileLoaded) return@LaunchedEffect
+        delay(5_000)
+        linkSession?.reportResult(activeLink.url, worked = true)
+    }
+    DisposableEffect(linkSession) {
+        val session = linkSession
+        onDispose { session?.close() }
+    }
+
     fun switchToEpisode(index: Int) {
         val ep = request.episodes.getOrNull(index) ?: return
         val src = request.source ?: return
         nextEpisodeCountdown = null
+        creditsDismissed = false
+        countdownCancelled = false
+        chapterSegments = emptyList()
+        onlineSegments = emptyList()
         activeDialog = PlayerDialogType.None
         fileLoaded = false
         isBuffering = true
@@ -353,6 +477,10 @@ fun DesktopInbuiltPlayerScreen(
         totalTimeMs = 0L
         seekSliderPos = 0f
         lastKnownPlayingPosMs = 0L
+        waitingForLink = false
+        loadingEpisode = true
+        linkSession?.close()
+        linkSession = null
         mpvController?.stop()
 
         scope.launch {
@@ -372,12 +500,14 @@ fun DesktopInbuiltPlayerScreen(
                         }
                         currentLinks = extracted.links
                         currentSubtitles = extracted.subtitles
-                        activeSubtitle = extracted.subtitles.firstOrNull {
+                        val defaultSubtitle = extracted.subtitles.firstOrNull {
                             val l = it.lang.lowercase()
                             l.contains("english") || Regex("""\b(en|eng)\b""").containsMatchIn(l)
                         } ?: extracted.subtitles.firstOrNull()
+                        activeSubtitle = startSubtitle(extracted.subtitles, index, defaultSubtitle)
                         triedUrls = setOf(first.url)
                         fallbackNotice = null
+                        linkSession = extracted.session
                         activeLink = first
                     }
                 }
@@ -385,11 +515,14 @@ fun DesktopInbuiltPlayerScreen(
                     isBuffering = false
                     playerError = err.message ?: "Failed to load episode"
                 }
+            loadingEpisode = false
         }
     }
 
-    LaunchedEffect(nextEpisodeCountdown) {
+    LaunchedEffect(nextEpisodeCountdown, activeDialog) {
         val count = nextEpisodeCountdown ?: return@LaunchedEffect
+        // Waits while a menu is open
+        if (activeDialog != PlayerDialogType.None) return@LaunchedEffect
         if (count <= 0) {
             nextEpisodeCountdown = null
             if (currentEpIndex in 0 until request.episodes.lastIndex) {
@@ -425,14 +558,48 @@ fun DesktopInbuiltPlayerScreen(
             scope.launch(Dispatchers.IO) {
                 delay(250)
                 val tracks = mp.getTracks()
-                val aTracks = tracks.filter { it.type == "audio" }
+                // Files of a download are named "video.kor Korean.m4a", only the language matters here
+                val videoName = activeLink.takeIf { it.isLocalFile }?.let { File(it.url).nameWithoutExtension + "." }
+                val aTracks = tracks.filter { it.type == "audio" }.map { track ->
+                    val name = track.externalUrl?.let { File(it).nameWithoutExtension }
+                    if (videoName != null && name != null && name.startsWith(videoName)) {
+                        track.copy(title = name.removePrefix(videoName), lang = null)
+                    } else {
+                        track
+                    }
+                }
+                // A separate file has no name inside the player, the list of the extension has it
+                val fileNames = (currentSubtitles + listOfNotNull(activeSubtitle)).associate { it.url to it.lang }
                 val sTracks = tracks.filter { it.type == "sub" }
+                    .map { track -> fileNames[track.externalUrl]?.let { track.copy(title = it) } ?: track }
+                val choice = savedChoice()
+                val savedAudio = choice?.audio
+                    ?.let { saved -> aTracks.getOrNull(TrackChoices.bestMatch(aTracks.map { it.title to it.lang }, saved)) }
+                    // mpv would start with the first language of the alphabet
+                    ?: activeLink.takeIf { it.isLocalFile }?.let { repository.downloads.mainAudioOf(it.url) }
+                        ?.let { main -> aTracks.firstOrNull { it.externalUrl?.let(::File) == File(main) } }
+                if (savedAudio != null && !savedAudio.selected) mp.setAudioTrack(savedAudio.id)
                 audioTracks = aTracks
-                selectedAudioTrackId = aTracks.firstOrNull { it.selected }?.id ?: aTracks.firstOrNull()?.id ?: -1
+                selectedAudioTrackId = (savedAudio ?: aTracks.firstOrNull { it.selected } ?: aTracks.firstOrNull())?.id ?: -1
+                chapterSegments = SkipTimes.fromChapters(mp.getChapters(), mp.getDurationMs())
                 subtitleTracks = sTracks
 
                 var currentSubTrack = sTracks.firstOrNull { it.selected }?.id ?: -1
-                if (preferredSubLang.equals("Off", ignoreCase = true)) {
+                val savedSubtitle = choice?.subtitle
+                val savedMatch = when {
+                    savedSubtitle == null -> null
+                    // The viewer's own file for this episode was loaded on purpose
+                    savedSubtitle.localFile != null && savedSubtitle.localFile == activeSubtitle?.url ->
+                        sTracks.firstOrNull { it.externalUrl == activeSubtitle?.url }
+                    else -> sTracks.getOrNull(TrackChoices.bestMatch(sTracks.map { it.title to it.lang }, savedSubtitle))
+                }
+                if (choice?.subtitlesOff == true) {
+                    mp.setSubtitleTrack(-1)
+                    currentSubTrack = -1
+                } else if (savedMatch != null) {
+                    mp.setSubtitleTrack(savedMatch.id)
+                    currentSubTrack = savedMatch.id
+                } else if (preferredSubLang.equals("Off", ignoreCase = true)) {
                     mp.setSubtitleTrack(-1)
                     currentSubTrack = -1
                 } else {
@@ -459,19 +626,7 @@ fun DesktopInbuiltPlayerScreen(
             isPlaying = false
         }
         mp.onError = {
-            val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
-            if (nextLink != null) {
-                triedUrls = triedUrls + nextLink.url
-                isBuffering = true
-                playerError = null
-                fallbackNotice = "Trying next source (${triedUrls.size}/${currentLinks.size}): ${nextLink.name.ifBlank { nextLink.source }}..."
-                activeLink = nextLink
-            } else {
-                isBuffering = false
-                isPlaying = false
-                fallbackNotice = null
-                playerError = "All ${currentLinks.size} sources failed. Try another provider."
-            }
+            scope.launch { tryNextLink("Trying next source: ", "All ${currentLinks.size} sources failed. Try another provider.") }
         }
 
         onDispose {
@@ -485,6 +640,7 @@ fun DesktopInbuiltPlayerScreen(
                     episodeIndex = currentEpIndex,
                     positionMs = currentTimeMs,
                     durationMs = totalTimeMs,
+                    episodeCount = request.episodes.size,
                 )
             }
             mpvInitialized = false
@@ -501,6 +657,15 @@ fun DesktopInbuiltPlayerScreen(
             if (fileLoaded && playerError == null) {
                 val dur = mp.getDurationMs()
                 if (dur > 0L) totalTimeMs = dur
+                // Some sites answer with a short "video was removed" clip instead of an error
+                if (
+                    linkSession != null && dur in 1L until PLACEHOLDER_CLIP_MS && activeLink.url != pickedByUser &&
+                    currentLinks.any { it.url !in triedUrls }
+                ) {
+                    fileLoaded = false
+                    tryNextLink("Only a short clip — trying ", "")
+                    continue
+                }
                 if (!isSeeking) {
                     val pos = mp.getTimeMs()
                     currentTimeMs = pos
@@ -512,7 +677,17 @@ fun DesktopInbuiltPlayerScreen(
                     }
                 }
                 isBuffering = mp.isBuffering()
-                isPlaying = !mp.isPaused() && !mp.isEofReached()
+                val eof = mp.isEofReached()
+                isPlaying = !mp.isPaused() && !eof
+                // The player stays on the last picture instead of reporting an end
+                val ended = eof && !isSeeking && PlayerPrompts.isRealEnd(maxOf(currentTimeMs, lastKnownPlayingPosMs), dur)
+                if (!ended) {
+                    nextEpisodeCountdown = null
+                    countdownCancelled = false
+                    if (currentTimeMs < dur / 2) creditsDismissed = false
+                } else if (nextEpisodeCountdown == null && !countdownCancelled && currentEpIndex in 0 until request.episodes.lastIndex) {
+                    nextEpisodeCountdown = 5
+                }
             } else {
                 isBuffering = playerError == null && !fileLoaded
                 isPlaying = false
@@ -522,22 +697,11 @@ fun DesktopInbuiltPlayerScreen(
 
     // Auto-skip hung/dead sources ONLY if the initial load never completes within 15s
     // (Never interrupt or switch sources during normal mid-video buffering!)
-    LaunchedEffect(activeLink, fileLoaded, playerError) {
-        if (playerError != null || fileLoaded) return@LaunchedEffect
+    LaunchedEffect(activeLink, fileLoaded, playerError, loadingEpisode) {
+        if (playerError != null || fileLoaded || loadingEpisode) return@LaunchedEffect
         delay(15_000)
-        if (playerError == null && !fileLoaded) {
-            val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
-            if (nextLink != null) {
-                triedUrls = triedUrls + nextLink.url
-                isBuffering = true
-                fallbackNotice = "Source timed out — trying ${nextLink.name.ifBlank { nextLink.source }} (${triedUrls.size}/${currentLinks.size})..."
-                activeLink = nextLink
-            } else {
-                isBuffering = false
-                isPlaying = false
-                fallbackNotice = null
-                playerError = "All ${currentLinks.size} sources timed out or failed."
-            }
+        if (playerError == null && !fileLoaded && !waitingForLink) {
+            tryNextLink("Source timed out — trying ", "All ${currentLinks.size} sources timed out or failed.")
         }
     }
 
@@ -573,14 +737,7 @@ fun DesktopInbuiltPlayerScreen(
         totalTimeMs = 0L
         seekSliderPos = 0f
 
-        val streamUrl = if (
-            activeLink.isDash ||
-            (activeLink.isM3u8 && activeLink.referer.isBlank() && activeLink.headers.isEmpty())
-        ) {
-            activeLink.url
-        } else {
-            LocalStreamProxy.registerStream(activeLink)
-        }
+        val streamUrl = activeLink.playableUrl()
 
         val resumeMs = request.mediaItem?.let { libraryStore.getSavedPositionMs(it.url, currentEpIndex) } ?: 0L
         val useDirectHeaders = streamUrl == activeLink.url
@@ -612,14 +769,7 @@ fun DesktopInbuiltPlayerScreen(
                 mp.setPaused(false)
                 delay(400)
                 if (mp.isEofReached()) {
-                    val streamUrl = if (
-                        activeLink.isDash ||
-                        (activeLink.isM3u8 && activeLink.referer.isBlank() && activeLink.headers.isEmpty())
-                    ) {
-                        activeLink.url
-                    } else {
-                        LocalStreamProxy.registerStream(activeLink)
-                    }
+                    val streamUrl = activeLink.playableUrl()
                     val useDirectHeaders = streamUrl == activeLink.url
                     mp.play(
                         url = streamUrl,
@@ -695,6 +845,39 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
+    val skipSegments = remember(chapterSegments, onlineSegments) {
+        // Chapters belong to exactly this video, so they win
+        chapterSegments + onlineSegments.filter { online -> chapterSegments.none { it.kind == online.kind } }
+    }
+    val prompt = when {
+        !fileLoaded || playerError != null || isLocked && nextEpisodeCountdown == null -> null
+        nextEpisodeCountdown != null -> PlayerPrompts.NextEpisode
+        else -> PlayerPrompts.promptAt(currentTimeMs, totalTimeMs, skipSegments, hasNext)
+            ?.takeUnless { it is PlayerPrompts.NextEpisode && (creditsDismissed || countdownCancelled) }
+            // "Skip" stays for 10 seconds, later it comes back together with the controls
+            ?.takeUnless { it is PlayerPrompts.Skip && currentTimeMs > it.segment.startMs + 10_000L && !controlsVisible }
+    }
+
+    val latestPrompt by androidx.compose.runtime.rememberUpdatedState(prompt)
+
+    fun acceptPrompt() {
+        when (val current = latestPrompt) {
+            is PlayerPrompts.Skip -> {
+                mpvController?.seekToMs(current.segment.endMs)
+                currentTimeMs = current.segment.endMs
+            }
+            PlayerPrompts.NextEpisode -> switchToEpisode(currentEpIndex + 1)
+            null -> Unit
+        }
+    }
+
+    LaunchedEffect(request, currentEpIndex, fileLoaded, totalTimeMs > 60_000L) {
+        val item = request.mediaItem ?: return@LaunchedEffect
+        val src = request.source ?: return@LaunchedEffect
+        if (!fileLoaded || totalTimeMs <= 60_000L) return@LaunchedEffect
+        onlineSegments = repository.loadSkipSegments(src, item, request.episodes.getOrNull(currentEpIndex), totalTimeMs)
+    }
+
     fun handleKeyCode(keyCode: Int): Boolean {
         if (keyCode == AwtKeyEvent.VK_X) {
             isLocked = !isLocked
@@ -739,6 +922,7 @@ fun DesktopInbuiltPlayerScreen(
                 osdMessage = if (!isAlwaysOnTop) "Always on Top: ON" else "Always on Top: OFF"
                 true
             }
+            AwtKeyEvent.VK_ENTER -> { if (prompt != null) { acceptPrompt(); true } else false }
             AwtKeyEvent.VK_P -> { if (hasPrevious) switchToEpisode(currentEpIndex - 1); true }
             AwtKeyEvent.VK_N -> { if (hasNext) switchToEpisode(currentEpIndex + 1); true }
             AwtKeyEvent.VK_OPEN_BRACKET -> { adjustSpeed(-0.25f); osdMessage = "Speed: ${playbackRate}x"; true }
@@ -765,7 +949,10 @@ fun DesktopInbuiltPlayerScreen(
         }
     }
 
-    val currentHandleKeyCode by androidx.compose.runtime.rememberUpdatedState(::handleKeyCode)
+    val currentHandleKeyCode by androidx.compose.runtime.rememberUpdatedState(
+        // Not "::handleKeyCode": references to it are always equal, so the first one with its old values would stay
+        @androidx.compose.runtime.DontMemoize { keyCode: Int -> handleKeyCode(keyCode) }
+    )
 
     DisposableEffect(Unit) {
         val awtListener = AWTEventListener { event ->
@@ -891,47 +1078,29 @@ fun DesktopInbuiltPlayerScreen(
                 )
             }
         }
+    }
 
-        nextEpisodeCountdown?.let { seconds ->
-            val nextEp = request.episodes.getOrNull(currentEpIndex + 1)
-            if (nextEp != null) {
-                Surface(
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xEE181A22),
-                    border = BorderStroke(1.dp, primaryAccent.copy(alpha = 0.6f)),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = "Next Episode in ${seconds}s",
-                            color = primaryAccent,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = nextEp.name ?: "Episode ${nextEp.episode ?: (currentEpIndex + 2)}",
-                            color = Color.White,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            WhiteButton(text = "Play Now") {
-                                nextEpisodeCountdown = null
-                                switchToEpisode(currentEpIndex + 1)
-                            }
-                            OutlinedButton(
-                                onClick = { nextEpisodeCountdown = null },
-                                shape = RoundedCornerShape(8.dp),
-                            ) {
-                                Text("Cancel", color = Color.White)
-                            }
-                        }
-                    }
-                }
+    if (parentWin != null && activeDialog == PlayerDialogType.None && prompt != null) {
+        val bottomGap = if (controlsVisible) 90 else 0
+        when (prompt) {
+            is PlayerPrompts.Skip -> SkipPromptOverlay(parentWin, bottomGap, prompt.segment.kind.label, ::acceptPrompt)
+            PlayerPrompts.NextEpisode -> {
+                val next = request.episodes.getOrNull(currentEpIndex + 1)
+                NextEpisodeOverlay(
+                    parentWin = parentWin,
+                    bottomGap = bottomGap,
+                    episodeLabel = listOfNotNull(
+                        next?.episode?.let { number -> next.season?.let { "S$it E$number" } ?: "Episode $number" },
+                        next?.name?.takeIf { it.isNotBlank() },
+                    ).joinToString(" • ").ifBlank { "Episode ${currentEpIndex + 2}" },
+                    seconds = nextEpisodeCountdown,
+                    onNext = ::acceptPrompt,
+                    onDismiss = {
+                        // "Watch credits" only hides the card, the countdown still comes at the end
+                        if (nextEpisodeCountdown != null) countdownCancelled = true else creditsDismissed = true
+                        nextEpisodeCountdown = null
+                    },
+                )
             }
         }
     }
@@ -942,7 +1111,7 @@ fun DesktopInbuiltPlayerScreen(
             parentBounds = parentBounds,
             isFullscreen = isFullscreen,
             currentTitle = currentTitle,
-            subtitleLine = fallbackNotice ?: "${activeLink.name} • ${Qualities.getStringByInt(activeLink.quality).ifBlank { "${activeLink.quality}p" }}",
+            subtitleLine = fallbackNotice ?: "${linkLabel(activeLink)} • ${Qualities.getStringByInt(activeLink.quality).ifBlank { "${activeLink.quality}p" }}",
             highlightSubtitle = fallbackNotice != null,
             primaryAccent = primaryAccent,
             episodesCount = request.episodes.size,
@@ -1020,7 +1189,7 @@ fun DesktopInbuiltPlayerScreen(
             title = "Episodes (${request.episodes.size})",
             onDismiss = { activeDialog = PlayerDialogType.None },
         ) {
-            LazyColumn(
+            ScrollColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1068,7 +1237,7 @@ fun DesktopInbuiltPlayerScreen(
             title = "Switch Stream Source (${currentLinks.size})",
             onDismiss = { activeDialog = PlayerDialogType.None },
         ) {
-            LazyColumn(
+            ScrollColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1086,6 +1255,11 @@ fun DesktopInbuiltPlayerScreen(
                             fallbackNotice = null
                             isBuffering = true
                             triedUrls = triedUrls + link.url
+                            waitingForLink = false
+                            pickedByUser = link.url
+                            linkSession?.let { session ->
+                                activeSubtitle = session.subtitlesFor(link.url).let { startSubtitle(it, currentEpIndex, it.firstOrNull()) }
+                            }
                             activeLink = link
                             activeDialog = PlayerDialogType.None
                         },
@@ -1098,7 +1272,7 @@ fun DesktopInbuiltPlayerScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(link.name.ifBlank { link.source }, fontWeight = FontWeight.SemiBold)
                                 val q = Qualities.getStringByInt(link.quality).ifBlank { "${link.quality}p" }
-                                Text("${link.source} • $q • ${link.type.name}", style = MaterialTheme.typography.bodySmall)
+                                Text("${linkSession?.sourceOf(link.url)?.displayName ?: link.source} • $q • ${link.type.name}", style = MaterialTheme.typography.bodySmall)
                             }
                             if (selected) Text("Active", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         }
@@ -1144,11 +1318,13 @@ fun DesktopInbuiltPlayerScreen(
             heightDp = 540,
             onDismiss = { activeDialog = PlayerDialogType.None },
         ) {
+            val tracksScroll = rememberScrollState()
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
+                    .padding(end = 14.dp)
+                    .verticalScroll(tracksScroll),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Audio Track", style = MaterialTheme.typography.labelLarge)
@@ -1162,6 +1338,7 @@ fun DesktopInbuiltPlayerScreen(
                                 onClick = {
                                     markTrackSwitch()
                                     selectedAudioTrackId = track.id
+                                    saveAudioChoice(track, audioTracks)
                                     scope.launch(Dispatchers.IO) { mpvController?.setAudioTrack(track.id) }
                                 },
                                 label = { Text(track.displayName()) },
@@ -1207,6 +1384,7 @@ fun DesktopInbuiltPlayerScreen(
                             markTrackSwitch()
                             selectedSubtitleTrackId = -1
                             activeSubtitle = null
+                            saveSubtitleChoice(null)
                             scope.launch(Dispatchers.IO) { mpvController?.setSubtitleTrack(-1) }
                         },
                         label = { Text("Off") },
@@ -1219,6 +1397,7 @@ fun DesktopInbuiltPlayerScreen(
                             onClick = {
                                 markTrackSwitch()
                                 selectedSubtitleTrackId = track.id
+                                saveSubtitleChoice(SavedTrack(track.title, track.lang, subtitleTracks.indexOf(track), subtitleTracks.size))
                                 scope.launch(Dispatchers.IO) { mpvController?.setSubtitleTrack(track.id) }
                             },
                             label = { Text(trackLabel) },
@@ -1235,6 +1414,7 @@ fun DesktopInbuiltPlayerScreen(
                                     }
                                     markTrackSwitch()
                                     activeSubtitle = localSub
+                                    saveSubtitleFileChoice(localSub)
                                     mpvController?.addExternalSubtitle(file.absolutePath)
                                 }
                             }
@@ -1254,6 +1434,7 @@ fun DesktopInbuiltPlayerScreen(
                                 onClick = {
                                     markTrackSwitch()
                                     activeSubtitle = sub
+                                    saveSubtitleFileChoice(sub)
                                     mpvController?.addExternalSubtitle(sub.url)
                                 },
                                 label = { Text(sub.lang) },
@@ -1356,6 +1537,7 @@ fun DesktopInbuiltPlayerScreen(
                                                 }
                                                 markTrackSwitch()
                                                 activeSubtitle = subFile
+                                                saveSubtitleFileChoice(subFile)
                                                 mpvController?.addExternalSubtitle(srtFile.absolutePath)
                                                 onlineSubStatus = "Applied: ${srtFile.name}"
                                             }
@@ -1369,6 +1551,8 @@ fun DesktopInbuiltPlayerScreen(
                         }
                     }
                 }
+            }
+            VerticalBar(tracksScroll)
             }
         }
     }
@@ -1418,6 +1602,7 @@ fun DesktopInbuiltPlayerScreen(
                 "S" to "Switch Stream Source",
                 "E" to "Open Episodes List",
                 "C" to "Audio & Subtitles",
+                "Enter" to "Skip Intro / Play Next Episode (when offered)",
                 "G / B" to "Subtitle Sync -0.5s / +0.5s",
                 "T" to "Always on Top (Pin)",
                 "F12" to "Save Video Snapshot",
@@ -1430,7 +1615,7 @@ fun DesktopInbuiltPlayerScreen(
             heightDp = 460,
             onDismiss = { activeDialog = PlayerDialogType.None },
         ) {
-            LazyColumn(
+            ScrollColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {

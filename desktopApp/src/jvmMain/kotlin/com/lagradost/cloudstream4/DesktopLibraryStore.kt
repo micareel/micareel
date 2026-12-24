@@ -37,7 +37,17 @@ data class WatchHistoryEntry(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val watchedAt: Long = System.currentTimeMillis(),
-)
+    val episodeCount: Int = 0,
+    /** Removed from "Continue Watching" but still in the history. Watching it again brings it back. */
+    val hiddenFromHome: Boolean = false,
+) {
+    val isFinished: Boolean get() = durationMs > 0L && positionMs >= durationMs / 100 * 95
+    val hasNextEpisode: Boolean get() = episodeIndex >= 0 && episodeIndex + 1 < episodeCount
+
+    /** Started and not finished, or finished with another episode to go. Files from older versions have no count. */
+    val belongsOnHome: Boolean
+        get() = !hiddenFromHome && (!isFinished || hasNextEpisode || (episodeIndex >= 0 && episodeCount == 0))
+}
 
 @Serializable
 data class DesktopLibraryState(
@@ -48,6 +58,8 @@ data class DesktopLibraryState(
         "Watchlist" to emptyList(),
         "Favorites" to emptyList(),
     ),
+    /** Audio and subtitle choice by show */
+    val trackChoices: Map<String, TrackChoice> = emptyMap(),
 )
 
 data class DesktopSearchResult(
@@ -145,6 +157,7 @@ class DesktopLibraryStore(
         episodeIndex: Int,
         positionMs: Long,
         durationMs: Long,
+        episodeCount: Int = 0,
     ) {
         val current = _state.value
         val entry = WatchHistoryEntry(
@@ -160,8 +173,9 @@ class DesktopLibraryStore(
             positionMs = positionMs,
             durationMs = durationMs,
             watchedAt = System.currentTimeMillis(),
+            episodeCount = episodeCount,
         )
-        val updated = (listOf(entry) + current.history.filterNot { it.url == item.url }).take(100)
+        val updated = (listOf(entry) + current.history.filterNot { it.url == item.url }).take(500)
         val updatedWatched = if (episodeIndex >= 0 && durationMs > 0L && positionMs >= (durationMs * 0.85f).toLong()) {
             current.watchedEpisodes + episodeKey(item.url, episodeIndex)
         } else {
@@ -237,7 +251,23 @@ class DesktopLibraryStore(
 
     fun getSavedPositionMs(url: String, episodeIndex: Int): Long {
         val entry = _state.value.history.firstOrNull { it.url == url } ?: return 0L
-        return if (entry.episodeIndex == episodeIndex) entry.positionMs else 0L
+        // Something watched to the end starts again from the beginning
+        if (entry.episodeIndex != episodeIndex || PlayerPrompts.isRealEnd(entry.positionMs, entry.durationMs)) return 0L
+        return entry.positionMs
+    }
+
+    fun getTrackChoice(url: String): TrackChoice? = _state.value.trackChoices[url]
+
+    fun updateTrackChoice(url: String, change: (TrackChoice) -> TrackChoice) {
+        val current = _state.value
+        val updated = change(current.trackChoices[url] ?: TrackChoice()).copy(updatedAt = System.currentTimeMillis())
+        val kept = (current.trackChoices + (url to updated)).entries.sortedByDescending { it.value.updatedAt }.take(300)
+        saveToDisk(current.copy(trackChoices = kept.associate { it.key to it.value }))
+    }
+
+    fun setHiddenFromHome(url: String, hidden: Boolean) {
+        val current = _state.value
+        saveToDisk(current.copy(history = current.history.map { if (it.url == url) it.copy(hiddenFromHome = hidden) else it }))
     }
 
     fun removeHistory(url: String) {
