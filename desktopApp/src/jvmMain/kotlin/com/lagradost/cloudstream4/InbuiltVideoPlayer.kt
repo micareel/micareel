@@ -115,6 +115,9 @@ enum class PlayerDialogType {
     Shortcuts,
 }
 
+/** Movies and episodes are never this short. */
+private const val PLACEHOLDER_CLIP_MS = 60_000L
+
 data class InbuiltPlayerRequest(
     val title: String,
     val links: List<ExtractorLink>,
@@ -126,6 +129,8 @@ data class InbuiltPlayerRequest(
     val currentEpisodeIndex: Int = -1,
     val source: DesktopSource? = null,
     val mediaItem: SearchResponse? = null,
+    /** Set for merged shows. More links can arrive during playback. */
+    val linkSession: MergedLinkSession? = null,
 ) {
     val hasPreviousEpisode: Boolean get() = currentEpisodeIndex > 0
     val hasNextEpisode: Boolean get() = currentEpisodeIndex in 0 until episodes.lastIndex
@@ -184,6 +189,10 @@ fun DesktopInbuiltPlayerScreen(
     var activeDialog by remember { mutableStateOf(PlayerDialogType.None) }
     var triedUrls by remember(request) { mutableStateOf(setOf(request.initialLink.url)) }
     var fallbackNotice by remember { mutableStateOf<String?>(null) }
+    var linkSession by remember(request) { mutableStateOf(request.linkSession) }
+    var waitingForLink by remember(request) { mutableStateOf(false) }
+    var loadingEpisode by remember(request) { mutableStateOf(false) }
+    var pickedByUser by remember(request) { mutableStateOf<String?>(null) }
     var osdMessage by remember { mutableStateOf<String?>(null) }
     var nextEpisodeCountdown by remember { mutableStateOf<Int?>(null) }
     var lastTrackSwitchPosMs by remember { mutableLongStateOf(-1L) }
@@ -341,6 +350,64 @@ fun DesktopInbuiltPlayerScreen(
         videoCanvas.cursor = if (hideCursor) blankCursor else java.awt.Cursor.getDefaultCursor()
     }
 
+    fun linkLabel(link: ExtractorLink): String =
+        listOfNotNull(linkSession?.sourceOf(link.url)?.displayName, link.name.ifBlank { link.source }).joinToString(": ")
+
+    /** Moves on to the next source, or waits for one while other extensions are still being asked. */
+    fun tryNextLink(reason: String, failMessage: String) {
+        val session = linkSession
+        // While waiting, the failure of the current link was already counted
+        if (!waitingForLink) session?.reportResult(activeLink.url, worked = false)
+        val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
+        when {
+            nextLink != null -> {
+                waitingForLink = false
+                triedUrls = triedUrls + nextLink.url
+                isBuffering = true
+                playerError = null
+                fallbackNotice = "$reason${linkLabel(nextLink)} (${triedUrls.size}/${currentLinks.size})..."
+                if (session != null) activeSubtitle = session.subtitlesFor(nextLink.url).firstOrNull()
+                activeLink = nextLink
+            }
+            session != null && !session.finished.value -> {
+                waitingForLink = true
+                isBuffering = true
+                playerError = null
+                fallbackNotice = "Looking for another source..."
+            }
+            else -> {
+                waitingForLink = false
+                isBuffering = false
+                isPlaying = false
+                fallbackNotice = null
+                playerError = failMessage
+            }
+        }
+    }
+
+    // Merged shows: add the links of slower extensions as they arrive
+    LaunchedEffect(linkSession) {
+        val session = linkSession ?: return@LaunchedEffect
+        kotlinx.coroutines.flow.combine(session.links, session.finished) { links, finished -> links to finished }
+            .collect { (links, finished) ->
+                currentLinks = links.map { it.link }
+                currentSubtitles = (currentSubtitles + session.subtitlesFor(activeLink.url)).distinctBy { it.url }
+                if (waitingForLink && (finished || currentLinks.any { it.url !in triedUrls })) {
+                    tryNextLink("Trying ", "None of the ${currentLinks.size} links worked. No other extension has this one.")
+                }
+            }
+    }
+    // Counts as working only after a few seconds, so that placeholder clips do not
+    LaunchedEffect(linkSession, activeLink, fileLoaded) {
+        if (linkSession == null || !fileLoaded) return@LaunchedEffect
+        delay(5_000)
+        linkSession?.reportResult(activeLink.url, worked = true)
+    }
+    DisposableEffect(linkSession) {
+        val session = linkSession
+        onDispose { session?.close() }
+    }
+
     fun switchToEpisode(index: Int) {
         val ep = request.episodes.getOrNull(index) ?: return
         val src = request.source ?: return
@@ -353,6 +420,10 @@ fun DesktopInbuiltPlayerScreen(
         totalTimeMs = 0L
         seekSliderPos = 0f
         lastKnownPlayingPosMs = 0L
+        waitingForLink = false
+        loadingEpisode = true
+        linkSession?.close()
+        linkSession = null
         mpvController?.stop()
 
         scope.launch {
@@ -378,6 +449,7 @@ fun DesktopInbuiltPlayerScreen(
                         } ?: extracted.subtitles.firstOrNull()
                         triedUrls = setOf(first.url)
                         fallbackNotice = null
+                        linkSession = extracted.session
                         activeLink = first
                     }
                 }
@@ -385,6 +457,7 @@ fun DesktopInbuiltPlayerScreen(
                     isBuffering = false
                     playerError = err.message ?: "Failed to load episode"
                 }
+            loadingEpisode = false
         }
     }
 
@@ -459,19 +532,7 @@ fun DesktopInbuiltPlayerScreen(
             isPlaying = false
         }
         mp.onError = {
-            val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
-            if (nextLink != null) {
-                triedUrls = triedUrls + nextLink.url
-                isBuffering = true
-                playerError = null
-                fallbackNotice = "Trying next source (${triedUrls.size}/${currentLinks.size}): ${nextLink.name.ifBlank { nextLink.source }}..."
-                activeLink = nextLink
-            } else {
-                isBuffering = false
-                isPlaying = false
-                fallbackNotice = null
-                playerError = "All ${currentLinks.size} sources failed. Try another provider."
-            }
+            scope.launch { tryNextLink("Trying next source: ", "All ${currentLinks.size} sources failed. Try another provider.") }
         }
 
         onDispose {
@@ -501,6 +562,15 @@ fun DesktopInbuiltPlayerScreen(
             if (fileLoaded && playerError == null) {
                 val dur = mp.getDurationMs()
                 if (dur > 0L) totalTimeMs = dur
+                // Some sites answer with a short "video was removed" clip instead of an error
+                if (
+                    linkSession != null && dur in 1L until PLACEHOLDER_CLIP_MS && activeLink.url != pickedByUser &&
+                    currentLinks.any { it.url !in triedUrls }
+                ) {
+                    fileLoaded = false
+                    tryNextLink("Only a short clip — trying ", "")
+                    continue
+                }
                 if (!isSeeking) {
                     val pos = mp.getTimeMs()
                     currentTimeMs = pos
@@ -522,22 +592,11 @@ fun DesktopInbuiltPlayerScreen(
 
     // Auto-skip hung/dead sources ONLY if the initial load never completes within 15s
     // (Never interrupt or switch sources during normal mid-video buffering!)
-    LaunchedEffect(activeLink, fileLoaded, playerError) {
-        if (playerError != null || fileLoaded) return@LaunchedEffect
+    LaunchedEffect(activeLink, fileLoaded, playerError, loadingEpisode) {
+        if (playerError != null || fileLoaded || loadingEpisode) return@LaunchedEffect
         delay(15_000)
-        if (playerError == null && !fileLoaded) {
-            val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
-            if (nextLink != null) {
-                triedUrls = triedUrls + nextLink.url
-                isBuffering = true
-                fallbackNotice = "Source timed out — trying ${nextLink.name.ifBlank { nextLink.source }} (${triedUrls.size}/${currentLinks.size})..."
-                activeLink = nextLink
-            } else {
-                isBuffering = false
-                isPlaying = false
-                fallbackNotice = null
-                playerError = "All ${currentLinks.size} sources timed out or failed."
-            }
+        if (playerError == null && !fileLoaded && !waitingForLink) {
+            tryNextLink("Source timed out — trying ", "All ${currentLinks.size} sources timed out or failed.")
         }
     }
 
@@ -942,7 +1001,7 @@ fun DesktopInbuiltPlayerScreen(
             parentBounds = parentBounds,
             isFullscreen = isFullscreen,
             currentTitle = currentTitle,
-            subtitleLine = fallbackNotice ?: "${activeLink.name} • ${Qualities.getStringByInt(activeLink.quality).ifBlank { "${activeLink.quality}p" }}",
+            subtitleLine = fallbackNotice ?: "${linkLabel(activeLink)} • ${Qualities.getStringByInt(activeLink.quality).ifBlank { "${activeLink.quality}p" }}",
             highlightSubtitle = fallbackNotice != null,
             primaryAccent = primaryAccent,
             episodesCount = request.episodes.size,
@@ -1086,6 +1145,9 @@ fun DesktopInbuiltPlayerScreen(
                             fallbackNotice = null
                             isBuffering = true
                             triedUrls = triedUrls + link.url
+                            waitingForLink = false
+                            pickedByUser = link.url
+                            linkSession?.let { activeSubtitle = it.subtitlesFor(link.url).firstOrNull() }
                             activeLink = link
                             activeDialog = PlayerDialogType.None
                         },
@@ -1098,7 +1160,7 @@ fun DesktopInbuiltPlayerScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(link.name.ifBlank { link.source }, fontWeight = FontWeight.SemiBold)
                                 val q = Qualities.getStringByInt(link.quality).ifBlank { "${link.quality}p" }
-                                Text("${link.source} • $q • ${link.type.name}", style = MaterialTheme.typography.bodySmall)
+                                Text("${linkSession?.sourceOf(link.url)?.displayName ?: link.source} • $q • ${link.type.name}", style = MaterialTheme.typography.bodySmall)
                             }
                             if (selected) Text("Active", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         }

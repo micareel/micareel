@@ -335,8 +335,13 @@ internal class MpvPlayerController private constructor(
         setInt64Option("wid", hwnd)
     }
 
+    private var initialized = false
+
+    /** Safe to call again: switching sources during startup must not initialize libmpv twice. */
+    @Synchronized
     fun initialize(cacheMs: Int): Boolean {
         if (released.get()) return false
+        if (initialized) return true
         val osName = System.getProperty("os.name").orEmpty().lowercase()
         val isWin = osName.contains("win")
         val isMac = osName.contains("mac")
@@ -385,6 +390,7 @@ internal class MpvPlayerController private constructor(
         val rc = api.mpv_initialize(handle)
         if (rc < 0) return false
 
+        initialized = true
         startEventLoop()
         return true
     }
@@ -447,9 +453,8 @@ internal class MpvPlayerController private constructor(
         if (!ua.isNullOrBlank()) {
             setStringProperty("user-agent", ua)
         }
-        if (referer.isNotBlank()) {
-            setStringProperty("referrer", referer)
-        }
+        // Also when blank, otherwise the referer of the previous source would be sent
+        setStringProperty("referrer", referer)
         val extraHeaders = headers.entries
             .filter { !it.key.equals("user-agent", ignoreCase = true) && !it.key.equals("referer", ignoreCase = true) }
             .map { "${it.key}: ${it.value}" }
