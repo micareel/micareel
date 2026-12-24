@@ -55,6 +55,9 @@ tasks.matching { it.name == "createDistributable" || it.name == "run" }.configur
 val generateFirebaseConfig by tasks.registering {
     val outDir = layout.buildDirectory.dir("generated/firebase")
     outputs.dir(outDir)
+    // Resolved here, because the configuration cache does not allow project access inside doLast
+    val envFile = rootProject.file(".env")
+    val localPropsFile = rootProject.file("local.properties")
     doLast {
         fun loadFromFile(file: File, key: String): String {
             if (!file.isFile) return ""
@@ -65,8 +68,6 @@ val generateFirebaseConfig by tasks.registering {
                 ?.trim('"', '\'')
                 .orEmpty()
         }
-        val envFile = rootProject.file(".env")
-        val localPropsFile = rootProject.file("local.properties")
         val projectId = System.getenv("FIREBASE_PROJECT_ID")?.takeIf { it.isNotBlank() }
             ?: loadFromFile(envFile, "FIREBASE_PROJECT_ID").takeIf { it.isNotBlank() }
             ?: loadFromFile(localPropsFile, "FIREBASE_PROJECT_ID")

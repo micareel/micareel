@@ -120,6 +120,7 @@ import okhttp3.Request
 import java.io.File
 import java.net.URLEncoder
 
+@OptIn(UnstableApi::class)
 enum class AndroidResizeMode(val label: String, val mode: Int) {
     Fit("Fit", AspectRatioFrameLayout.RESIZE_MODE_FIT),
     Fill("Fill", AspectRatioFrameLayout.RESIZE_MODE_FILL),
