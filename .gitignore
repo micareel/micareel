@@ -1,5 +1,6 @@
 /local.properties
 .env
+scripts/make_transparent_icon.ps1
 /.idea/caches
 /.idea/misc.xml
 /.idea/libraries
