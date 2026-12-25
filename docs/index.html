@@ -570,9 +570,6 @@
           <a class="btn" id="hero-apk-btn" href="https://github.com/micareel/micareel/releases/latest" target="_blank" rel="noopener">
             📱 Download Android APK
           </a>
-          <a class="btn" id="hero-dmg-btn" href="https://github.com/micareel/micareel/releases/latest" target="_blank" rel="noopener">
-            🍎 macOS (Beta .dmg)
-          </a>
           <a class="btn" href="https://github.com/micareel/micareel" target="_blank" rel="noopener">
             View Source on GitHub
           </a>
@@ -758,7 +755,7 @@
           <h2>Get MicaReel</h2>
           <p>One-click Windows 11 installer, Android APK, or run directly from source with JDK 17.</p>
         </div>
-        <div class="grid-3">
+        <div class="shortcuts-wrap">
           <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; gap:14px;">
             <div>
               <h3>Windows 11 Installer (.exe)</h3>
@@ -787,23 +784,6 @@
             <div style="display:flex; flex-wrap:wrap; gap:10px;">
               <a id="card-apk-btn" class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest">
                 📱 Download Android (.apk)
-              </a>
-            </div>
-          </div>
-          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; gap:14px;">
-            <div>
-              <div style="display:flex; align-items:center; gap:8px;">
-                <h3>macOS App (.dmg)</h3>
-                <span style="font-size:0.72rem; font-weight:700; padding:2px 8px; border-radius:999px; background:var(--accent-soft); color:var(--accent); border:1px solid rgba(96,165,250,0.35);">BETA</span>
-              </div>
-              <p style="margin-top:6px;">For Apple Silicon Macs (M1/M2/M3/M4). Open <code>.dmg</code> and drag <strong>MicaReel.app</strong> into <strong>Applications</strong>. Install <code>brew install mpv</code> for built-in playback.</p>
-              <p style="margin-top:8px; font-size:0.84rem; color:var(--text-muted);">
-                First launch (unsigned): <strong>Right-click → Open → Open</strong>, or run <code>xattr -cr /Applications/MicaReel.app</code> in Terminal.
-              </p>
-            </div>
-            <div style="display:flex; flex-wrap:wrap; gap:10px;">
-              <a id="card-dmg-btn" class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest">
-                🍎 Download macOS Beta (.dmg)
               </a>
             </div>
           </div>
@@ -849,7 +829,7 @@
         <div class="support-banner">
           <div style="flex:1; min-width:260px;">
             <h2>Support MicaReel Development</h2>
-            <p>We need <strong>$200/month</strong> to support development across Windows, Android &amp; macOS and keep MicaReel free. Can't donate? You can support us for free by watching an ad!</p>
+            <p>We need <strong>$200/month</strong> to support development across Windows &amp; Android and keep MicaReel free. Can't donate? You can support us for free by watching an ad!</p>
             <div style="margin-top:14px; max-width:460px;">
               <div style="display:flex; justify-content:space-between; font-size:0.86rem; font-weight:600; margin-bottom:6px;">
                 <span>Monthly Goal</span>
@@ -975,7 +955,6 @@
         const latest = published.find((r) => !r.prerelease) || published[0];
         const latestExe = (latest.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".exe"));
         const latestApk = (latest.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
-        const latestDmg = (latest.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".dmg"));
         if (latestExe && latestExe.browser_download_url) {
           const heroBtn = document.getElementById("hero-download-btn");
           const cardBtn = document.getElementById("card-download-btn");
@@ -997,18 +976,6 @@
             cardApkBtn.textContent = "📱 Download " + latestApk.name;
           }
         }
-        if (latestDmg && latestDmg.browser_download_url) {
-          const heroDmgBtn = document.getElementById("hero-dmg-btn");
-          const cardDmgBtn = document.getElementById("card-dmg-btn");
-          if (heroDmgBtn) {
-            heroDmgBtn.href = latestDmg.browser_download_url;
-            heroDmgBtn.textContent = "🍎 " + latestDmg.name;
-          }
-          if (cardDmgBtn) {
-            cardDmgBtn.href = latestDmg.browser_download_url;
-            cardDmgBtn.textContent = "🍎 Download " + latestDmg.name;
-          }
-        }
 
         if (!listEl) return;
         listEl.innerHTML = "";
@@ -1016,7 +983,6 @@
           const isLatest = rel.id === latest.id || idx === 0;
           const exeAsset = (rel.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".exe"));
           const apkAsset = (rel.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
-          const dmgAsset = (rel.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".dmg"));
           const dateStr = rel.published_at ? new Date(rel.published_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
 
           const row = document.createElement("div");
@@ -1064,16 +1030,6 @@
             apkDl.href = apkAsset.browser_download_url;
             apkDl.textContent = "📱 " + apkAsset.name;
             right.appendChild(apkDl);
-          }
-
-          if (dmgAsset && dmgAsset.browser_download_url) {
-            const dmgDl = document.createElement("a");
-            dmgDl.className = "btn";
-            dmgDl.style.padding = "7px 14px";
-            dmgDl.style.fontSize = "0.84rem";
-            dmgDl.href = dmgAsset.browser_download_url;
-            dmgDl.textContent = "🍎 " + dmgAsset.name;
-            right.appendChild(dmgDl);
           }
 
           const notes = document.createElement("a");

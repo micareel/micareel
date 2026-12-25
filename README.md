@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://micareel.github.io/micareel/">Website</a> •
-  <a href="https://github.com/micareel/micareel/releases/latest">Download Windows (.exe) • Android (.apk) • macOS Beta (.dmg)</a> •
+  <a href="https://github.com/micareel/micareel/releases/latest">Download Windows (.exe) &amp; Android (.apk)</a> •
   <a href="https://buymeacoffee.com/bughimer">Buy Me a Coffee</a>
 </p>
 
@@ -46,16 +46,6 @@
 
 - **Windows 11:** Download **`MicaReel-Setup.exe`** from [GitHub Releases](https://github.com/micareel/micareel/releases/latest) or [micareel.github.io/micareel](https://micareel.github.io/micareel/) and double-click to install.
 - **Android:** Download **`MicaReel-Android.apk`** from [GitHub Releases](https://github.com/micareel/micareel/releases/latest) and install (allow *Install unknown apps* when prompted).
-- **macOS (Beta — Apple Silicon M1/M2/M3/M4):**
-  1. Download **`MicaReel-macOS-Beta-arm64.dmg`** from [GitHub Releases](https://github.com/micareel/micareel/releases/latest) and drag **MicaReel.app** into **Applications**.
-  2. For built-in video playback, install `mpv` once via Homebrew:
-     ```bash
-     brew install mpv
-     ```
-  3. Since the Beta is unsigned, bypass Gatekeeper once: **Right-click `MicaReel.app` → Open → Open** (or **System Settings → Privacy & Security → Open Anyway**). If macOS says *"app is damaged"*, run:
-     ```bash
-     xattr -cr /Applications/MicaReel.app
-     ```
 
 ---
 
