@@ -171,6 +171,14 @@ fun DesktopSettingsScreen(
                 checked = showAppUpdates,
                 onCheckedChanged = { appSettings.updates.showAppUpdates.set(it) },
             )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            val telemetryEnabled = DesktopTelemetry.enabledPref.collectPreferenceState()
+            SwitchPreferenceWidget(
+                title = "Anonymous Usage Stats",
+                subtitle = "Share anonymous app version and platform count (no personal data or history)",
+                checked = telemetryEnabled,
+                onCheckedChanged = { DesktopTelemetry.setEnabled(it) },
+            )
             Spacer(Modifier.height(10.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

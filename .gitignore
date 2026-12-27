@@ -1,6 +1,7 @@
 /local.properties
 .env
 scripts/make_transparent_icon.ps1
+scripts/check_stats.ps1
 /.idea/caches
 /.idea/misc.xml
 /.idea/libraries
@@ -237,3 +238,4 @@ desktopApp/build/
 *.deb
 Thumbs.db
 desktop.ini
+.ps1

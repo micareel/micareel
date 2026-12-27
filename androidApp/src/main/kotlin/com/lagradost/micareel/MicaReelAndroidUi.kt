@@ -176,6 +176,7 @@ fun MicaReelAndroidRoot(
     var startupUpdateBanner by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
 
     LaunchedEffect(Unit) {
+        launch { AndroidTelemetry.sendHeartbeatIfDue(context) }
         val prefs = AndroidNetworkConfig.preferences(context)
         val lastShown = prefs.getLong("android_donate_v2_last_shown", 0L)
         val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
@@ -764,6 +765,21 @@ fun MicaReelAndroidRoot(
                     }
 
                     Text("Support MicaReel", style = MaterialTheme.typography.labelLarge)
+                    var telemetryOn by remember { mutableStateOf(AndroidTelemetry.isEnabled(context)) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Anonymous Usage Stats", style = MaterialTheme.typography.bodyMedium)
+                        androidx.compose.material3.Switch(
+                            checked = telemetryOn,
+                            onCheckedChange = {
+                                telemetryOn = it
+                                AndroidTelemetry.setEnabled(context, it)
+                            },
+                        )
+                    }
                     OutlinedButton(
                         onClick = {
                             showSettings = false

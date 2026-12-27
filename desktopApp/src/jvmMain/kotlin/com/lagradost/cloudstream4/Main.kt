@@ -264,6 +264,7 @@ fun main(args: Array<String>) {
         var showDonateDialog by remember { mutableStateOf(false) }
         var isStartupDonatePrompt by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
+            launch { DesktopTelemetry.sendHeartbeatIfDue() }
             if (DonationPromptTracker.shouldShowOnStartup()) {
                 isStartupDonatePrompt = true
                 showDonateDialog = true
