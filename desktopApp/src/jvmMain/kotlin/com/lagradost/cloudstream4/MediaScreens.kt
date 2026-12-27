@@ -163,7 +163,7 @@ fun DesktopHomeScreen(
             error = null
             if (forceRefresh) rows = emptyList()
             runCatching { repository.loadHomeRows(source, forceRefresh = forceRefresh) }
-                .onSuccess { rows = it }
+                .onSuccess { rows = it.filter { r -> r.list.isNotEmpty() } }
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     error = it.message ?: "Failed to load catalog"

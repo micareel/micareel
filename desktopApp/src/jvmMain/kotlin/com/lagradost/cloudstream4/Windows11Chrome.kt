@@ -330,6 +330,7 @@ fun Windows11NavigationPane(
     expanded: Boolean,
     onSelectTab: (DesktopTab) -> Unit,
     onOpenDonate: () -> Unit = {},
+    extensionsBadgeCount: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val paneWidth by animateDpAsState(if (expanded) 228.dp else 64.dp, label = "PaneWidth")
@@ -351,6 +352,7 @@ fun Windows11NavigationPane(
                     shortcutHint = tab.shortcutHint,
                     selected = tab == activeTab,
                     expanded = expanded,
+                    badgeCount = if (tab == DesktopTab.Extensions) extensionsBadgeCount else 0,
                     onClick = { onSelectTab(tab) },
                 )
             }
@@ -384,6 +386,7 @@ private fun FluentNavItem(
     shortcutHint: String,
     selected: Boolean,
     expanded: Boolean,
+    badgeCount: Int = 0,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -467,6 +470,20 @@ private fun FluentNavItem(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (badgeCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                ) {
+                    Text(
+                        text = "↑ $badgeCount",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+            }
             if (shortcutHint.isNotEmpty()) {
                 Text(
                     text = shortcutHint,

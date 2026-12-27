@@ -218,6 +218,10 @@ fun main(args: Array<String>) {
             }
         }
         var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+        var outdatedExtensionsCount by remember { mutableStateOf(0) }
+        val appPinPref = remember { FilePreferenceStore().getString("desktop_app_pin", "") }
+        val configuredPin = appPinPref.collectPreferenceState().trim()
+        var isAppUnlocked by remember(configuredPin) { mutableStateOf(configuredPin.isEmpty()) }
         LaunchedEffect(windowState.placement, isPlayerFullscreen) {
             setWindows11FullscreenBorder(
                 window,
@@ -248,9 +252,12 @@ fun main(args: Array<String>) {
                         }
                     }
                     val installed = extensionsViewModel.state.value.plugins.data.values
-                    repositoryManager.findOutdatedPlugins(installed).forEach { plugin ->
+                    val outdated = repositoryManager.findOutdatedPlugins(installed)
+                    outdatedExtensionsCount = outdated.size
+                    outdated.forEach { plugin ->
                         extensionsViewModel.onAction(ExtensionsAction.DownloadPlugin(plugin.uuid))
                     }
+                    if (outdated.isNotEmpty()) outdatedExtensionsCount = 0
                 }
             }
             if (appSettings.updates.showAppUpdates.get()) {
@@ -265,10 +272,42 @@ fun main(args: Array<String>) {
         var isStartupDonatePrompt by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
             launch { DesktopTelemetry.sendHeartbeatIfDue() }
+            if (DesktopFirebaseSync.isConfigured && DesktopFirebaseSync.loadSession() != null) {
+                launch {
+                    DesktopFirebaseSync.pullLibrary().onSuccess { raw ->
+                        if (!raw.isNullOrBlank()) {
+                            runCatching {
+                                val parsed = kotlinx.serialization.json.Json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject
+                                val libRaw = (parsed?.get("library") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: raw
+                                val repoRaw = (parsed?.get("repositories") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                                libraryStore.importJson(libRaw)
+                                if (!repoRaw.isNullOrBlank() && repositoryManager.importRepositoriesJson(repoRaw)) {
+                                    extensionsViewModel.onAction(ExtensionsAction.Init)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (DonationPromptTracker.shouldShowOnStartup()) {
                 isStartupDonatePrompt = true
                 showDonateDialog = true
             }
+        }
+        val desktopLibState by libraryStore.state.collectAsState()
+        var desktopFirstSyncSkip by remember { mutableStateOf(true) }
+        LaunchedEffect(desktopLibState) {
+            if (desktopFirstSyncSkip) {
+                desktopFirstSyncSkip = false
+                return@LaunchedEffect
+            }
+            if (!DesktopFirebaseSync.isConfigured || DesktopFirebaseSync.loadSession() == null) return@LaunchedEffect
+            delay(5_000)
+            val bundle = kotlinx.serialization.json.buildJsonObject {
+                put("library", kotlinx.serialization.json.JsonPrimitive(libraryStore.exportJson()))
+                put("repositories", kotlinx.serialization.json.JsonPrimitive(repositoryManager.exportRepositoriesJson()))
+            }.toString()
+            DesktopFirebaseSync.pushLibrary(bundle)
         }
         val availableSources = remember(downloadedPlugins) {
             mediaRepository.availableSources(downloadedPlugins)
@@ -387,6 +426,7 @@ fun main(args: Array<String>) {
                             Windows11NavigationPane(
                                 activeTab = activeTab,
                                 expanded = sidebarExpanded,
+                                extensionsBadgeCount = outdatedExtensionsCount,
                                 onSelectTab = {
                                     activeTab = it
                                     selectedMedia = null
@@ -592,6 +632,43 @@ fun main(args: Array<String>) {
                                     onClick = { availableUpdate = null },
                                 ) {
                                     Text("Later")
+                                }
+                            }
+                        },
+                    )
+                }
+                if (configuredPin.isNotEmpty() && !isAppUnlocked) {
+                    var enteredPin by remember { mutableStateOf("") }
+                    var pinErr by remember { mutableStateOf(false) }
+                    AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text("🔒 Enter MicaReel PIN") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = enteredPin,
+                                    onValueChange = {
+                                        if (it.length <= 6 && it.all(Char::isDigit)) {
+                                            enteredPin = it
+                                            pinErr = false
+                                        }
+                                    },
+                                    placeholder = { Text("PIN") },
+                                    singleLine = true,
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                )
+                                if (pinErr) {
+                                    Text("Incorrect PIN", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            WhiteButton(text = "Unlock") {
+                                if (enteredPin == configuredPin) {
+                                    isAppUnlocked = true
+                                } else {
+                                    pinErr = true
+                                    enteredPin = ""
                                 }
                             }
                         },

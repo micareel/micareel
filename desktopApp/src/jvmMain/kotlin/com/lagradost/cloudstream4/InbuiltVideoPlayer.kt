@@ -710,11 +710,13 @@ fun DesktopInbuiltPlayerScreen(
         }
         if (isLocked || activeDialog != PlayerDialogType.None) return false
         return when (keyCode) {
-            AwtKeyEvent.VK_SPACE, AwtKeyEvent.VK_K -> {
+            AwtKeyEvent.VK_SPACE, AwtKeyEvent.VK_K, 0xB3 -> {
                 togglePlayPause()
                 osdMessage = if (isPlaying) "Playing" else "Paused"
                 true
             }
+            0xB0 -> { if (hasNext) switchToEpisode(currentEpIndex + 1); true }
+            0xB1 -> { if (hasPrevious) switchToEpisode(currentEpIndex - 1); true }
             AwtKeyEvent.VK_LEFT, AwtKeyEvent.VK_J -> {
                 seekBy(-10_000L)
                 osdMessage = "⏪ -10s (${formatMillis(currentTimeMs)})"
@@ -723,6 +725,11 @@ fun DesktopInbuiltPlayerScreen(
             AwtKeyEvent.VK_RIGHT, AwtKeyEvent.VK_L -> {
                 seekBy(10_000L)
                 osdMessage = "⏩ +10s (${formatMillis(currentTimeMs)})"
+                true
+            }
+            AwtKeyEvent.VK_I -> {
+                seekBy(85_000L)
+                osdMessage = "⏭ +85s Skip Intro (${formatMillis(currentTimeMs)})"
                 true
             }
             AwtKeyEvent.VK_UP -> { adjustVolume(5); osdMessage = "Volume: $volume%"; true }
@@ -1680,6 +1687,7 @@ private fun PlayerBottomBarOverlay(
                             onClick = onTogglePlayPause,
                         )
                         PlayerCircleButton(label = "+10s", size = 38.dp, onClick = { onSeekBy(10_000L) })
+                        PlayerPillButton(label = "+85s", onClick = { onSeekBy(85_000L) })
                         if (hasNext) {
                             PlayerCircleButton(label = "⏭", size = 34.dp, onClick = onNext)
                         }

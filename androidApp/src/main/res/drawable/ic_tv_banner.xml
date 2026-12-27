@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#101218" />
+        </shape>
+    </item>
+    <item
+        android:width="72dp"
+        android:height="72dp"
+        android:gravity="center">
+        <vector
+            android:width="72dp"
+            android:height="72dp"
+            android:viewportWidth="108"
+            android:viewportHeight="108">
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M34,26 L68,54 L34,82 Z" />
+            <path
+                android:fillColor="#3B82F6"
+                android:pathData="M56,22 L88,54 L56,86 L48,78 L72,54 L48,30 Z" />
+        </vector>
+    </item>
+</layer-list>

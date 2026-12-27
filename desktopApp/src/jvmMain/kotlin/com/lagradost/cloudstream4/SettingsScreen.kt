@@ -179,6 +179,41 @@ fun DesktopSettingsScreen(
                 checked = telemetryEnabled,
                 onCheckedChanged = { DesktopTelemetry.setEnabled(it) },
             )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            val appPinPref = remember { FilePreferenceStore().getString("desktop_app_pin", "") }
+            var pinInput by remember { mutableStateOf(appPinPref.get()) }
+            var pinSavedMsg by remember { mutableStateOf<String?>(null) }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "App Lock / Parental PIN (optional)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = pinInput,
+                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pinInput = it },
+                    placeholder = { Text("4-digit PIN (leave empty to disable)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = {
+                        appPinPref.set(pinInput.trim())
+                        pinSavedMsg = if (pinInput.isBlank()) "App Lock disabled" else "App Lock PIN saved ✓"
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Save PIN")
+                }
+            }
+            pinSavedMsg?.let { msg ->
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
             Spacer(Modifier.height(10.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

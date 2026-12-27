@@ -92,4 +92,29 @@ object DesktopTelemetry {
             }
         }
     }
+
+    suspend fun reportError(tag: String, message: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!isEnabled()) return@runCatching
+            val projectId = DesktopFirebaseSync.projectId
+            if (projectId.isBlank()) return@runCatching
+            val cleanMsg = message.replace(Regex("https?://\\S+"), "[url]").take(240)
+            val errId = UUID.randomUUID().toString()
+            val payload = buildJsonObject {
+                put("fields", buildJsonObject {
+                    put("platform", buildJsonObject { put("stringValue", "windows") })
+                    put("version", buildJsonObject { put("stringValue", DesktopUpdateChecker.CURRENT_VERSION) })
+                    put("tag", buildJsonObject { put("stringValue", tag.take(40)) })
+                    put("message", buildJsonObject { put("stringValue", cleanMsg) })
+                    put("atMs", buildJsonObject { put("integerValue", System.currentTimeMillis().toString()) })
+                })
+            }.toString()
+            val docUrl = "https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents/telemetry_errors/$errId"
+            val req = Request.Builder()
+                .url(docUrl)
+                .patch(payload.toRequestBody(JSON_MEDIA))
+                .build()
+            DesktopNetworkConfig.sharedOkHttpClient.newCall(req).execute().close()
+        }
+    }
 }

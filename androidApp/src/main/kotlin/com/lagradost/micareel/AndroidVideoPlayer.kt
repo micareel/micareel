@@ -2,14 +2,17 @@ package com.lagradost.micareel
 
 import android.app.Activity
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.util.Rational
 import android.util.TypedValue
@@ -24,6 +27,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -73,8 +77,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -603,10 +614,58 @@ fun AndroidInbuiltPlayerScreen(
         }
     }
 
+    val playerFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(activeDialog) {
+        if (activeDialog == AndroidPlayerDialog.None) {
+            runCatching { playerFocusRequester.requestFocus() }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(playerFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || activeDialog != AndroidPlayerDialog.None) {
+                    return@onPreviewKeyEvent false
+                }
+                if (isLocked) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionCenter, Key.Enter, Key.MediaPlayPause -> {
+                        controlsVisible = true
+                        if (exoPlayer.isPlaying) {
+                            exoPlayer.pause()
+                            gestureHudText = "❚❚ Paused"
+                        } else {
+                            exoPlayer.play()
+                            gestureHudText = "▶ Playing"
+                        }
+                        true
+                    }
+                    Key.DirectionLeft, Key.MediaRewind -> {
+                        controlsVisible = true
+                        val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                        exoPlayer.seekTo(target)
+                        gestureHudText = "⏪ -10s"
+                        true
+                    }
+                    Key.DirectionRight, Key.MediaFastForward -> {
+                        controlsVisible = true
+                        val target = (exoPlayer.currentPosition + 10_000L)
+                            .coerceAtMost(totalTimeMs.coerceAtLeast(exoPlayer.currentPosition + 10_000L))
+                        exoPlayer.seekTo(target)
+                        gestureHudText = "⏩ +10s"
+                        true
+                    }
+                    Key.DirectionUp, Key.DirectionDown -> {
+                        controlsVisible = true
+                        false
+                    }
+                    else -> false
+                }
+            }
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
@@ -898,7 +957,48 @@ fun AndroidInbuiltPlayerScreen(
                                 )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            var batteryPct by remember { mutableIntStateOf(-1) }
+                            var isCharging by remember { mutableStateOf(false) }
+                            DisposableEffect(context) {
+                                fun updateFromIntent(intent: Intent?) {
+                                    if (intent == null) return
+                                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                                    if (level >= 0 && scale > 0) {
+                                        batteryPct = ((level * 100f) / scale.toFloat()).toInt().coerceIn(0, 100)
+                                    }
+                                    val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                                    isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                                        status == BatteryManager.BATTERY_STATUS_FULL
+                                }
+                                val receiver = object : BroadcastReceiver() {
+                                    override fun onReceive(ctx: Context?, intent: Intent?) {
+                                        updateFromIntent(intent)
+                                    }
+                                }
+                                val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+                                updateFromIntent(context.registerReceiver(receiver, filter))
+                                onDispose {
+                                    runCatching { context.unregisterReceiver(receiver) }
+                                }
+                            }
+                            if (batteryPct >= 0) {
+                                Surface(
+                                    color = if (batteryPct <= 15 && !isCharging) Color(0xCC6E1E1E) else Color(0xB3161922),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(
+                                        text = if (isCharging) "⚡ $batteryPct%" else "🔋 $batteryPct%",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
                             if (request.episodes.isNotEmpty()) {
                                 PlayerChipButton(
                                     text = "Episodes",

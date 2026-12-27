@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,8 +70,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -156,6 +159,21 @@ fun MicaReelAndroidRoot(
     val extState by extensionsVm.state.collectAsState()
     val libraryState by libraryStore.state.collectAsState()
 
+    var androidFirstSyncSkip by remember { mutableStateOf(true) }
+    LaunchedEffect(libraryState) {
+        if (androidFirstSyncSkip) {
+            androidFirstSyncSkip = false
+            return@LaunchedEffect
+        }
+        if (!AndroidFirebaseSync.isConfigured || AndroidFirebaseSync.loadSession(context) == null) return@LaunchedEffect
+        kotlinx.coroutines.delay(5_000)
+        val bundle = kotlinx.serialization.json.buildJsonObject {
+            put("library", kotlinx.serialization.json.JsonPrimitive(libraryStore.exportJson()))
+            put("repositories", kotlinx.serialization.json.JsonPrimitive(repoManager.exportRepositoriesJson()))
+        }.toString()
+        AndroidFirebaseSync.pushLibrary(context, bundle)
+    }
+
     val downloadedPlugins = remember(extState.plugins) {
         extState.plugins.data.values.filter { !it.downloadLocation.isNullOrBlank() }
     }
@@ -173,10 +191,29 @@ fun MicaReelAndroidRoot(
     var showSettings by remember { mutableStateOf(false) }
     var showDonateDialog by remember { mutableStateOf(false) }
     var showAddRepoDialog by remember { mutableStateOf(false) }
+    val androidPinStored = remember { AndroidNetworkConfig.preferences(context).getString("android_app_pin", "").orEmpty().trim() }
+    var isAndroidUnlocked by remember(androidPinStored) { mutableStateOf(androidPinStored.isEmpty()) }
     var startupUpdateBanner by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
 
     LaunchedEffect(Unit) {
         launch { AndroidTelemetry.sendHeartbeatIfDue(context) }
+        if (AndroidFirebaseSync.isConfigured && AndroidFirebaseSync.loadSession(context) != null) {
+            launch {
+                AndroidFirebaseSync.pullLibrary(context).onSuccess { raw ->
+                    if (!raw.isNullOrBlank()) {
+                        runCatching {
+                            val parsed = kotlinx.serialization.json.Json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject
+                            val libRaw = (parsed?.get("library") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: raw
+                            val repoRaw = (parsed?.get("repositories") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                            libraryStore.importJson(libRaw)
+                            if (!repoRaw.isNullOrBlank() && repoManager.importRepositoriesJson(repoRaw)) {
+                                extensionsVm.onAction(ExtensionsAction.Init)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         val prefs = AndroidNetworkConfig.preferences(context)
         val lastShown = prefs.getLong("android_donate_v2_last_shown", 0L)
         val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
@@ -780,6 +817,31 @@ fun MicaReelAndroidRoot(
                             },
                         )
                     }
+                    var androidPinInput by remember {
+                        mutableStateOf(AndroidNetworkConfig.preferences(context).getString("android_app_pin", "").orEmpty())
+                    }
+                    var androidPinMsg by remember { mutableStateOf<String?>(null) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = androidPinInput,
+                            onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) androidPinInput = it },
+                            label = { Text("App Lock PIN") },
+                            placeholder = { Text("Empty = off") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(onClick = {
+                            AndroidNetworkConfig.preferences(context).edit()
+                                .putString("android_app_pin", androidPinInput.trim())
+                                .apply()
+                            androidPinMsg = if (androidPinInput.isBlank()) "PIN disabled" else "PIN saved ✓"
+                        }) { Text("Save") }
+                    }
+                    androidPinMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     OutlinedButton(
                         onClick = {
                             showSettings = false
@@ -824,6 +886,44 @@ fun MicaReelAndroidRoot(
             },
             confirmButton = {
                 TextButton(enabled = !downloadingUpdate, onClick = { showSettings = false }) { Text("Done") }
+            },
+        )
+    }
+
+    if (androidPinStored.isNotEmpty() && !isAndroidUnlocked) {
+        var enteredPin by remember { mutableStateOf("") }
+        var pinErr by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("🔒 Enter MicaReel PIN") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = enteredPin,
+                        onValueChange = {
+                            if (it.length <= 6 && it.all(Char::isDigit)) {
+                                enteredPin = it
+                                pinErr = false
+                            }
+                        },
+                        placeholder = { Text("PIN") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    if (pinErr) {
+                        Text("Incorrect PIN", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (enteredPin == androidPinStored) {
+                        isAndroidUnlocked = true
+                    } else {
+                        pinErr = true
+                        enteredPin = ""
+                    }
+                }) { Text("Unlock") }
             },
         )
     }
@@ -1013,10 +1113,11 @@ private fun AndroidHomeScreen(
         categories = mediaRepo.getAvailableCategories(source)
         runCatching { mediaRepo.loadHome(source, forceRefresh = refreshNonce > 0 || cached != null, page = 1) }
             .onSuccess { fresh ->
-                if (fresh.isNotEmpty()) {
-                    rows = fresh
+                val nonEmpty = fresh.filter { it.list.isNotEmpty() }
+                if (nonEmpty.isNotEmpty()) {
+                    rows = nonEmpty
                     if (categories.isEmpty()) {
-                        categories = fresh.map { it.name }.distinct()
+                        categories = nonEmpty.map { it.name }.distinct()
                     }
                 }
                 loading = false
@@ -2733,11 +2834,20 @@ private fun PosterCard(
     badge: String? = null,
     onClick: () -> Unit,
 ) {
+    var isFocused by remember { mutableStateOf(false) }
     Card(
         shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        border = if (isFocused) BorderStroke(3.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .width(120.dp)
+            .graphicsLayer {
+                val scale = if (isFocused) 1.06f else 1f
+                scaleX = scale
+                scaleY = scale
+            }
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable()
             .clickable(onClick = onClick),
     ) {
         Box(modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
