@@ -17,6 +17,9 @@ data class AndroidWatchRoomState(
     val mediaTitle: String,
     val sourceName: String,
     val streamUrl: String,
+    val referer: String = "",
+    val headersJson: String = "{}",
+    val linkType: String = "VIDEO",
     val isPlaying: Boolean,
     val positionMs: Long,
     val updatedAtMs: Long,
@@ -53,6 +56,9 @@ object AndroidWatchTogether {
                     put("mediaTitle", buildJsonObject { put("stringValue", room.mediaTitle.take(180)) })
                     put("sourceName", buildJsonObject { put("stringValue", room.sourceName.take(80)) })
                     put("streamUrl", buildJsonObject { put("stringValue", room.streamUrl) })
+                    put("referer", buildJsonObject { put("stringValue", room.referer) })
+                    put("headersJson", buildJsonObject { put("stringValue", room.headersJson) })
+                    put("linkType", buildJsonObject { put("stringValue", room.linkType) })
                     put("isPlaying", buildJsonObject { put("booleanValue", room.isPlaying) })
                     put("positionMs", buildJsonObject { put("integerValue", room.positionMs.coerceAtLeast(0L).toString()) })
                     put("updatedAtMs", buildJsonObject { put("integerValue", room.updatedAtMs.toString()) })
@@ -90,6 +96,9 @@ object AndroidWatchTogether {
                     mediaTitle = f["mediaTitle"]?.jsonObject?.get("stringValue")?.jsonPrimitive?.content ?: "Shared Stream",
                     sourceName = f["sourceName"]?.jsonObject?.get("stringValue")?.jsonPrimitive?.content ?: "Party",
                     streamUrl = streamUrl,
+                    referer = f["referer"]?.jsonObject?.get("stringValue")?.jsonPrimitive?.content.orEmpty(),
+                    headersJson = f["headersJson"]?.jsonObject?.get("stringValue")?.jsonPrimitive?.content ?: "{}",
+                    linkType = f["linkType"]?.jsonObject?.get("stringValue")?.jsonPrimitive?.content ?: "VIDEO",
                     isPlaying = f["isPlaying"]?.jsonObject?.get("booleanValue")?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: true,
                     positionMs = f["positionMs"]?.jsonObject?.get("integerValue")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L,
                     updatedAtMs = f["updatedAtMs"]?.jsonObject?.get("integerValue")?.jsonPrimitive?.content?.toLongOrNull() ?: System.currentTimeMillis(),

@@ -626,12 +626,18 @@ fun AndroidInbuiltPlayerScreen(
         val code = partyCode ?: return@LaunchedEffect
         if (partyIsHost) {
             while (true) {
+                val headersJson = runCatching {
+                    Json.encodeToString(activeLink.headers)
+                }.getOrDefault("{}")
                 val room = AndroidWatchRoomState(
                     code = code,
                     hostId = AndroidWatchTogether.clientId,
                     mediaTitle = request.title,
                     sourceName = request.source?.displayName ?: "MicaReel",
                     streamUrl = activeLink.url,
+                    referer = activeLink.referer,
+                    headersJson = headersJson,
+                    linkType = activeLink.type.name,
                     isPlaying = exoPlayer.isPlaying,
                     positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
                     updatedAtMs = System.currentTimeMillis(),

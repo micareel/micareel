@@ -1117,6 +1117,7 @@ fun DesktopMediaDetailsView(
     var streamTargetEpisodeIndex by remember(selectedItem.url) { mutableStateOf(-1) }
     var streamTargetEpisodes by remember(selectedItem.url) { mutableStateOf<List<Episode>>(emptyList()) }
     var streamTargetSeriesName by remember(selectedItem.url) { mutableStateOf<String?>(null) }
+    var streamTargetPartyHostCode by remember(selectedItem.url) { mutableStateOf<String?>(null) }
     var autoLaunchInbuilt by remember(selectedItem.url) { mutableStateOf(true) }
     var streamDialogMode by remember(selectedItem.url) { mutableStateOf(StreamDialogMode.Play) }
     val scope = rememberCoroutineScope()
@@ -1353,6 +1354,7 @@ fun DesktopMediaDetailsView(
                                         WhiteButton(text = resumeLabel) {
                                             streamDialogMode = StreamDialogMode.Play
                                             autoLaunchInbuilt = true
+                                            streamTargetPartyHostCode = null
                                             streamTargetTitle = buildString {
                                                 append(loaded.name)
                                                 resumeEp.season?.let { append(" • S$it") }
@@ -1364,17 +1366,55 @@ fun DesktopMediaDetailsView(
                                             streamTargetEpisodes = tvResponse.episodes
                                             streamTargetEpisodeIndex = resumeIndex
                                         }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val code = DesktopWatchTogether.generateRoomCode()
+                                                streamDialogMode = StreamDialogMode.Play
+                                                autoLaunchInbuilt = true
+                                                streamTargetPartyHostCode = code
+                                                streamTargetTitle = buildString {
+                                                    append(loaded.name)
+                                                    resumeEp.season?.let { append(" • S$it") }
+                                                    resumeEp.episode?.let { append("E$it") }
+                                                    resumeEp.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                                }
+                                                streamTargetData = resumeEp.data
+                                                streamTargetSeriesName = loaded.name
+                                                streamTargetEpisodes = tvResponse.episodes
+                                                streamTargetEpisodeIndex = resumeIndex
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Text("👥 Watch Party")
+                                        }
                                     }
                                     if (loaded is MovieLoadResponse && loaded.dataUrl.isNotBlank()) {
                                         var movieMenuExpanded by remember { mutableStateOf(false) }
                                         WhiteButton(text = "▶ Watch Movie") {
                                             streamDialogMode = StreamDialogMode.Play
                                             autoLaunchInbuilt = true
+                                            streamTargetPartyHostCode = null
                                             streamTargetTitle = loaded.name
                                             streamTargetData = loaded.dataUrl
                                             streamTargetEpisodes = emptyList()
                                             streamTargetEpisodeIndex = -1
                                             streamTargetSeriesName = null
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val code = DesktopWatchTogether.generateRoomCode()
+                                                streamDialogMode = StreamDialogMode.Play
+                                                autoLaunchInbuilt = true
+                                                streamTargetPartyHostCode = code
+                                                streamTargetTitle = loaded.name
+                                                streamTargetData = loaded.dataUrl
+                                                streamTargetEpisodes = emptyList()
+                                                streamTargetEpisodeIndex = -1
+                                                streamTargetSeriesName = null
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Text("👥 Watch Party")
                                         }
                                         OutlinedButton(
                                             onClick = {
@@ -1645,9 +1685,12 @@ fun DesktopMediaDetailsView(
                     currentEpisodeIndex = streamTargetEpisodeIndex,
                     source = selectedSource,
                     mediaItem = selectedItem,
+                    watchPartyCode = streamTargetPartyHostCode,
+                    isWatchPartyHost = streamTargetPartyHostCode != null,
                 )
                 streamTargetData = null
                 streamTargetTitle = null
+                streamTargetPartyHostCode = null
                 onPlayInbuilt(enriched)
             },
             onDismiss = {

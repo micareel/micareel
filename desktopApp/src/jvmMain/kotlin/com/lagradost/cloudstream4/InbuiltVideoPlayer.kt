@@ -554,12 +554,18 @@ fun DesktopInbuiltPlayerScreen(
         if (!fileLoaded) return@LaunchedEffect
         if (partyIsHost) {
             while (true) {
+                val headersJson = runCatching {
+                    kotlinx.serialization.json.Json.encodeToString(activeLink.headers)
+                }.getOrDefault("{}")
                 val room = WatchRoomState(
                     code = code,
                     hostId = DesktopWatchTogether.clientId,
                     mediaTitle = request.title,
                     sourceName = request.source?.displayName ?: "MicaReel",
                     streamUrl = activeLink.url,
+                    referer = activeLink.referer,
+                    headersJson = headersJson,
+                    linkType = activeLink.type.name,
                     isPlaying = isPlaying,
                     positionMs = currentTimeMs,
                     updatedAtMs = System.currentTimeMillis(),

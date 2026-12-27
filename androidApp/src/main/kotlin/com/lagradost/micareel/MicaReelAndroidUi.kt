@@ -261,6 +261,7 @@ fun MicaReelAndroidRoot(
         data: String,
         episodes: List<Episode> = emptyList(),
         epIndex: Int = -1,
+        hostPartyCode: String? = null,
     ) {
         isExtracting = true
         extractionMessage = null
@@ -287,6 +288,8 @@ fun MicaReelAndroidRoot(
                             currentEpisodeIndex = epIndex,
                             source = source,
                             mediaItem = item,
+                            watchPartyCode = hostPartyCode,
+                            isWatchPartyHost = hostPartyCode != null,
                         )
                     }
                 }
@@ -415,6 +418,9 @@ fun MicaReelAndroidRoot(
             onOpenItem = { nextItem -> selectedPreview = nextItem to src },
             onPlayMovie = { title, data ->
                 launchStreamExtraction(item, src, title, data)
+            },
+            onHostMovieParty = { title, data ->
+                launchStreamExtraction(item, src, title, data, hostPartyCode = AndroidWatchTogether.generateRoomCode())
             },
             onPlayEpisode = { title, ep, allEps, idx ->
                 launchStreamExtraction(item, src, title, ep.data, allEps, idx)
@@ -965,16 +971,25 @@ fun MicaReelAndroidRoot(
                         scope.launch {
                             AndroidWatchTogether.fetchRoom(joinCode)
                                 .onSuccess { room ->
+                                    val parsedHeaders = runCatching {
+                                        kotlinx.serialization.json.Json.decodeFromString<Map<String, String>>(room.headersJson)
+                                    }.getOrDefault(emptyMap())
+                                    val resolvedType = com.lagradost.cloudstream3.utils.ExtractorLinkType.entries
+                                        .firstOrNull { it.name.equals(room.linkType, ignoreCase = true) }
+                                        ?: if (room.streamUrl.contains(".m3u8", ignoreCase = true)) {
+                                            com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8
+                                        } else {
+                                            com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO
+                                        }
                                     val link = com.lagradost.cloudstream3.utils.newExtractorLink(
                                         source = room.sourceName,
                                         name = room.mediaTitle,
                                         url = room.streamUrl,
-                                        type = if (room.streamUrl.contains(".m3u8", ignoreCase = true)) {
-                                            com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8
-                                        } else {
-                                            com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO
-                                        },
-                                    )
+                                        type = resolvedType,
+                                    ) {
+                                        this.referer = room.referer
+                                        this.headers = parsedHeaders
+                                    }
                                     activePlayerRequest = AndroidPlayerRequest(
                                         title = room.mediaTitle,
                                         links = listOf(link),
@@ -2231,6 +2246,7 @@ private fun AndroidDetailsDialog(
     onDismiss: () -> Unit,
     onOpenItem: (SearchResponse) -> Unit,
     onPlayMovie: (title: String, data: String) -> Unit,
+    onHostMovieParty: (title: String, data: String) -> Unit = { t, d -> onPlayMovie(t, d) },
     onPlayEpisode: (title: String, ep: Episode, allEps: List<Episode>, index: Int) -> Unit,
 ) {
     var details by remember(item, source) { mutableStateOf<LoadResponse?>(null) }
@@ -2427,6 +2443,11 @@ private fun AndroidDetailsDialog(
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Text(if (savedTimeLabel != null) "▶ Resume $savedTimeLabel" else "▶ Play Movie")
+                                }
+                                OutlinedButton(
+                                    onClick = { onHostMovieParty(loaded.name, loaded.dataUrl) },
+                                ) {
+                                    Text("👥 Party")
                                 }
                             }
                             is LiveStreamLoadResponse -> {

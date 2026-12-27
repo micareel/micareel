@@ -736,16 +736,25 @@ fun main(args: Array<String>) {
                                     partyScope.launch {
                                         DesktopWatchTogether.fetchRoom(joinCode)
                                             .onSuccess { room ->
+                                                val parsedHeaders = runCatching {
+                                                    kotlinx.serialization.json.Json.decodeFromString<Map<String, String>>(room.headersJson)
+                                                }.getOrDefault(emptyMap())
+                                                val resolvedType = com.lagradost.cloudstream3.utils.ExtractorLinkType.entries
+                                                    .firstOrNull { it.name.equals(room.linkType, ignoreCase = true) }
+                                                    ?: if (room.streamUrl.contains(".m3u8", ignoreCase = true)) {
+                                                        com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8
+                                                    } else {
+                                                        com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO
+                                                    }
                                                 val link = com.lagradost.cloudstream3.utils.newExtractorLink(
                                                     source = room.sourceName,
                                                     name = room.mediaTitle,
                                                     url = room.streamUrl,
-                                                    type = if (room.streamUrl.contains(".m3u8", ignoreCase = true)) {
-                                                        com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8
-                                                    } else {
-                                                        com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO
-                                                    },
-                                                )
+                                                    type = resolvedType,
+                                                ) {
+                                                    this.referer = room.referer
+                                                    this.headers = parsedHeaders
+                                                }
                                                 activePlayerRequest = InbuiltPlayerRequest(
                                                     title = room.mediaTitle,
                                                     links = listOf(link),
