@@ -4,14 +4,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer film-reel ring -->
+    <!-- Blue chevron -->
     <path
-        android:fillColor="#00000000"
-        android:strokeColor="#7C5CFF"
-        android:strokeWidth="4.5"
-        android:pathData="M54,28a26,26 0,1 1,0 52a26,26 0,1 1,0 -52z" />
-    <!-- Center play triangle -->
+        android:fillColor="#3B82F6"
+        android:pathData="M56,28 L82,54 L56,80 L49,73 L68,54 L49,35 Z" />
+    <!-- White play triangle -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M47,41 L47,67 L69,54 Z" />
+        android:pathData="M34,30 L64,54 L34,78 Z" />
 </vector>

@@ -2,6 +2,8 @@
 .env
 scripts/make_transparent_icon.ps1
 scripts/check_stats.ps1
+scripts/dashboard.html
+scripts/open_dashboard.ps1
 /.idea/caches
 /.idea/misc.xml
 /.idea/libraries

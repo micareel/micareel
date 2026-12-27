@@ -190,6 +190,7 @@ fun MicaReelAndroidRoot(
     var showSourcePicker by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showDonateDialog by remember { mutableStateOf(false) }
+    var showJoinPartyDialog by remember { mutableStateOf(false) }
     var showAddRepoDialog by remember { mutableStateOf(false) }
     val androidPinStored = remember { AndroidNetworkConfig.preferences(context).getString("android_app_pin", "").orEmpty().trim() }
     var isAndroidUnlocked by remember(androidPinStored) { mutableStateOf(androidPinStored.isEmpty()) }
@@ -304,6 +305,9 @@ fun MicaReelAndroidRoot(
                 },
                 actions = {
                     if (currentTab == AndroidTab.Home) {
+                        TextButton(onClick = { showJoinPartyDialog = true }) {
+                            Text("Party")
+                        }
                         TextButton(onClick = { homeRefreshNonce++ }) {
                             Text("↻", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
                         }
@@ -924,6 +928,71 @@ fun MicaReelAndroidRoot(
                         enteredPin = ""
                     }
                 }) { Text("Unlock") }
+            },
+        )
+    }
+
+    if (showJoinPartyDialog) {
+        var joinCode by remember { mutableStateOf("") }
+        var joinBusy by remember { mutableStateOf(false) }
+        var joinErr by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { if (!joinBusy) showJoinPartyDialog = false },
+            title = { Text("👥 Join Watch Together") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Enter the 6-character room code shared by your friend (works across Android & Windows).",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = joinCode,
+                        onValueChange = { joinCode = it.uppercase().take(8); joinErr = null },
+                        placeholder = { Text("e.g. A1B2C3") },
+                        singleLine = true,
+                    )
+                    joinErr?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !joinBusy && joinCode.isNotBlank(),
+                    onClick = {
+                        joinBusy = true
+                        joinErr = null
+                        scope.launch {
+                            AndroidWatchTogether.fetchRoom(joinCode)
+                                .onSuccess { room ->
+                                    val link = com.lagradost.cloudstream3.utils.newExtractorLink(
+                                        source = room.sourceName,
+                                        name = room.mediaTitle,
+                                        url = room.streamUrl,
+                                        type = if (room.streamUrl.contains(".m3u8", ignoreCase = true)) {
+                                            com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8
+                                        } else {
+                                            com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO
+                                        },
+                                    )
+                                    activePlayerRequest = AndroidPlayerRequest(
+                                        title = room.mediaTitle,
+                                        links = listOf(link),
+                                        subtitles = emptyList(),
+                                        initialLink = link,
+                                        watchPartyCode = room.code,
+                                        isWatchPartyHost = false,
+                                    )
+                                    showJoinPartyDialog = false
+                                }
+                                .onFailure { joinErr = it.message ?: "Failed to join room" }
+                            joinBusy = false
+                        }
+                    },
+                ) { Text(if (joinBusy) "Joining..." else "Join") }
+            },
+            dismissButton = {
+                TextButton(enabled = !joinBusy, onClick = { showJoinPartyDialog = false }) { Text("Cancel") }
             },
         )
     }

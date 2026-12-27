@@ -113,6 +113,7 @@ enum class PlayerDialogType {
     Speed,
     Episodes,
     Shortcuts,
+    Party,
 }
 
 data class InbuiltPlayerRequest(
@@ -126,6 +127,8 @@ data class InbuiltPlayerRequest(
     val currentEpisodeIndex: Int = -1,
     val source: DesktopSource? = null,
     val mediaItem: SearchResponse? = null,
+    val watchPartyCode: String? = null,
+    val isWatchPartyHost: Boolean = false,
 ) {
     val hasPreviousEpisode: Boolean get() = currentEpisodeIndex > 0
     val hasNextEpisode: Boolean get() = currentEpisodeIndex in 0 until episodes.lastIndex
@@ -542,6 +545,58 @@ fun DesktopInbuiltPlayerScreen(
     }
 
     // Attach HWND, initialize libmpv once, and start/switch media whenever activeLink changes
+    var partyCode by remember(request.watchPartyCode) { mutableStateOf(request.watchPartyCode) }
+    var partyIsHost by remember(request.isWatchPartyHost) { mutableStateOf(request.isWatchPartyHost) }
+    var partyStatus by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(partyCode, partyIsHost, fileLoaded) {
+        val code = partyCode ?: return@LaunchedEffect
+        if (!fileLoaded) return@LaunchedEffect
+        if (partyIsHost) {
+            while (true) {
+                val room = WatchRoomState(
+                    code = code,
+                    hostId = DesktopWatchTogether.clientId,
+                    mediaTitle = request.title,
+                    sourceName = request.source?.displayName ?: "MicaReel",
+                    streamUrl = activeLink.url,
+                    isPlaying = isPlaying,
+                    positionMs = currentTimeMs,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                DesktopWatchTogether.upsertRoom(room)
+                    .onSuccess { partyStatus = "Hosting • Live ($code)" }
+                    .onFailure { partyStatus = it.message ?: "Sync error" }
+                delay(2_000)
+            }
+        } else {
+            while (true) {
+                DesktopWatchTogether.fetchRoom(code)
+                    .onSuccess { room ->
+                        partyStatus = "Synced with Host ($code)"
+                        val mp = mpvController
+                        if (mp != null) {
+                            val expected = DesktopWatchTogether.expectedPositionMs(room)
+                            val drift = kotlin.math.abs(expected - currentTimeMs)
+                            if (drift > 2_500L) {
+                                mp.seekToMs(expected)
+                                currentTimeMs = expected
+                            }
+                            if (room.isPlaying && mp.isPaused()) {
+                                mp.setPaused(false)
+                                isPlaying = true
+                            } else if (!room.isPlaying && !mp.isPaused()) {
+                                mp.setPaused(true)
+                                isPlaying = false
+                            }
+                        }
+                    }
+                    .onFailure { partyStatus = it.message ?: "Disconnected" }
+                delay(1_500)
+            }
+        }
+    }
+
     LaunchedEffect(mpvController, activeLink, canvasReady) {
         val mp = mpvController ?: return@LaunchedEffect
         if (!canvasReady || !videoCanvas.isDisplayable) return@LaunchedEffect
@@ -969,6 +1024,7 @@ fun DesktopInbuiltPlayerScreen(
             },
             onSnapshot = { takeSnapshot() },
             onOpenShortcuts = { activeDialog = PlayerDialogType.Shortcuts },
+            onOpenParty = { activeDialog = PlayerDialogType.Party },
             onMinimizeWindow = onMinimizeWindow,
         )
     }
@@ -1062,6 +1118,66 @@ fun DesktopInbuiltPlayerScreen(
                             if (selected) {
                                 Text("Playing", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // In-player Watch Together Party Dialog
+    if (activeDialog == PlayerDialogType.Party) {
+        PlayerModalWindow(
+            title = "👥 Watch Together",
+            heightDp = 300,
+            onDismiss = { activeDialog = PlayerDialogType.None },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val activeCode = partyCode
+                if (activeCode.isNullOrBlank()) {
+                    Text(
+                        text = "Create a room and share the 6-character code with friends on Windows or Android to watch in real-time sync!",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    WhiteButton(text = "Create Watch Room") {
+                        val code = DesktopWatchTogether.generateRoomCode()
+                        partyIsHost = true
+                        partyCode = code
+                        partyStatus = "Starting room $code..."
+                    }
+                } else {
+                    Text(
+                        text = "Room Code: $activeCode",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    partyStatus?.let { st ->
+                        Text(st, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        WhiteButton(text = "Copy Code") {
+                            runCatching {
+                                Toolkit.getDefaultToolkit().systemClipboard.setContents(
+                                    java.awt.datatransfer.StringSelection(activeCode),
+                                    null,
+                                )
+                            }
+                            partyStatus = "Code $activeCode copied!"
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val old = activeCode
+                                val wasHost = partyIsHost
+                                partyCode = null
+                                partyIsHost = false
+                                partyStatus = null
+                                if (wasHost) scope.launch { DesktopWatchTogether.deleteRoom(old) }
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text("Leave Room")
                         }
                     }
                 }
@@ -1490,6 +1606,7 @@ private fun PlayerTopBarOverlay(
     onTogglePin: () -> Unit,
     onSnapshot: () -> Unit,
     onOpenShortcuts: () -> Unit,
+    onOpenParty: () -> Unit = {},
     onMinimizeWindow: () -> Unit,
 ) {
     val topHeightPx = 56
@@ -1572,6 +1689,7 @@ private fun PlayerTopBarOverlay(
                 PlayerPillButton(label = "${playbackRate}x", onClick = onOpenSpeed)
                 PlayerPillButton(label = aspectLabel, onClick = onCycleAspect)
                 PlayerPillButton(label = if (isAlwaysOnTop) "Pinned" else "Pin", onClick = onTogglePin)
+                PlayerPillButton(label = "Party", onClick = onOpenParty)
                 PlayerPillButton(label = "📷", onClick = onSnapshot)
                 PlayerPillButton(label = "?", onClick = onOpenShortcuts)
                 PlayerPillButton(label = "─", onClick = onMinimizeWindow)

@@ -143,6 +143,7 @@ enum class AndroidPlayerDialog {
     Tracks,
     Speed,
     Episodes,
+    Party,
 }
 
 data class AndroidPlayerRequest(
@@ -156,6 +157,8 @@ data class AndroidPlayerRequest(
     val currentEpisodeIndex: Int = -1,
     val source: AndroidSource? = null,
     val mediaItem: SearchResponse? = null,
+    val watchPartyCode: String? = null,
+    val isWatchPartyHost: Boolean = false,
 )
 
 data class Media3TrackOption(
@@ -615,6 +618,51 @@ fun AndroidInbuiltPlayerScreen(
     }
 
     val playerFocusRequester = remember { FocusRequester() }
+    var partyCode by remember(request.watchPartyCode) { mutableStateOf(request.watchPartyCode) }
+    var partyIsHost by remember(request.isWatchPartyHost) { mutableStateOf(request.isWatchPartyHost) }
+    var partyStatus by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(partyCode, partyIsHost) {
+        val code = partyCode ?: return@LaunchedEffect
+        if (partyIsHost) {
+            while (true) {
+                val room = AndroidWatchRoomState(
+                    code = code,
+                    hostId = AndroidWatchTogether.clientId,
+                    mediaTitle = request.title,
+                    sourceName = request.source?.displayName ?: "MicaReel",
+                    streamUrl = activeLink.url,
+                    isPlaying = exoPlayer.isPlaying,
+                    positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                AndroidWatchTogether.upsertRoom(room)
+                    .onSuccess { partyStatus = "Hosting • Live ($code)" }
+                    .onFailure { partyStatus = it.message ?: "Sync error" }
+                delay(2_000)
+            }
+        } else {
+            while (true) {
+                AndroidWatchTogether.fetchRoom(code)
+                    .onSuccess { room ->
+                        partyStatus = "Synced with Host ($code)"
+                        val expected = AndroidWatchTogether.expectedPositionMs(room)
+                        val drift = kotlin.math.abs(expected - exoPlayer.currentPosition)
+                        if (drift > 2_500L) {
+                            exoPlayer.seekTo(expected)
+                        }
+                        if (room.isPlaying && !exoPlayer.isPlaying) {
+                            exoPlayer.play()
+                        } else if (!room.isPlaying && exoPlayer.isPlaying) {
+                            exoPlayer.pause()
+                        }
+                    }
+                    .onFailure { partyStatus = it.message ?: "Disconnected" }
+                delay(1_500)
+            }
+        }
+    }
+
     LaunchedEffect(activeDialog) {
         if (activeDialog == AndroidPlayerDialog.None) {
             runCatching { playerFocusRequester.requestFocus() }
@@ -1006,6 +1054,10 @@ fun AndroidInbuiltPlayerScreen(
                                 )
                             }
                             PlayerChipButton(
+                                text = if (partyCode != null) "👥 $partyCode" else "Party",
+                                onClick = { activeDialog = AndroidPlayerDialog.Party },
+                            )
+                            PlayerChipButton(
                                 text = "Sources (${currentLinks.size})",
                                 onClick = { activeDialog = AndroidPlayerDialog.Sources },
                             )
@@ -1211,6 +1263,64 @@ fun AndroidInbuiltPlayerScreen(
 
     // Dialogs
     when (activeDialog) {
+        AndroidPlayerDialog.Party -> {
+            AlertDialog(
+                onDismissRequest = { activeDialog = AndroidPlayerDialog.None },
+                title = { Text("👥 Watch Together") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val activeCode = partyCode
+                        if (activeCode.isNullOrBlank()) {
+                            Text(
+                                "Create a room and share the 6-character code with friends on Android or Windows to watch in real-time sync!",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        } else {
+                            Text(
+                                "Room Code: $activeCode",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            partyStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                },
+                confirmButton = {
+                    val activeCode = partyCode
+                    if (activeCode.isNullOrBlank()) {
+                        TextButton(onClick = {
+                            val code = AndroidWatchTogether.generateRoomCode()
+                            partyIsHost = true
+                            partyCode = code
+                            partyStatus = "Starting room $code..."
+                        }) { Text("Create Room") }
+                    } else {
+                        TextButton(onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Watch Together Code", activeCode))
+                            partyStatus = "Code $activeCode copied!"
+                        }) { Text("Copy Code") }
+                    }
+                },
+                dismissButton = {
+                    val activeCode = partyCode
+                    if (!activeCode.isNullOrBlank()) {
+                        TextButton(onClick = {
+                            val old = activeCode
+                            val wasHost = partyIsHost
+                            partyCode = null
+                            partyIsHost = false
+                            partyStatus = null
+                            if (wasHost) scope.launch { AndroidWatchTogether.deleteRoom(old) }
+                            activeDialog = AndroidPlayerDialog.None
+                        }) { Text("Leave") }
+                    } else {
+                        TextButton(onClick = { activeDialog = AndroidPlayerDialog.None }) { Text("Close") }
+                    }
+                },
+            )
+        }
         AndroidPlayerDialog.Sources -> {
             AlertDialog(
                 onDismissRequest = { activeDialog = AndroidPlayerDialog.None },

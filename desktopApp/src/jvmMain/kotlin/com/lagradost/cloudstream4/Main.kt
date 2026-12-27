@@ -270,6 +270,7 @@ fun main(args: Array<String>) {
         }
         var showDonateDialog by remember { mutableStateOf(false) }
         var isStartupDonatePrompt by remember { mutableStateOf(false) }
+        var showJoinPartyDialog by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
             launch { DesktopTelemetry.sendHeartbeatIfDue() }
             if (DesktopFirebaseSync.isConfigured && DesktopFirebaseSync.loadSession() != null) {
@@ -441,6 +442,7 @@ fun main(args: Array<String>) {
                                     DesktopTopHeader(
                                         activeTab = activeTab,
                                         activeThemeMode = resolveThemeMode(themeName),
+                                        onOpenParty = { showJoinPartyDialog = true },
                                         onCycleTheme = {
                                             val modes = CloudStreamThemeMode.entries
                                             val currentIdx = modes.indexOf(resolveThemeMode(themeName)).coerceAtLeast(0)
@@ -674,6 +676,71 @@ fun main(args: Array<String>) {
                         },
                     )
                 }
+                if (showJoinPartyDialog) {
+                    val partyScope = rememberCoroutineScope()
+                    var joinCode by remember { mutableStateOf("") }
+                    var joinBusy by remember { mutableStateOf(false) }
+                    var joinErr by remember { mutableStateOf<String?>(null) }
+                    AlertDialog(
+                        onDismissRequest = { if (!joinBusy) showJoinPartyDialog = false },
+                        title = { Text("👥 Join Watch Together") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    "Enter the 6-character room code shared by your friend (works across Windows & Android).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = joinCode,
+                                    onValueChange = { joinCode = it.uppercase().take(8); joinErr = null },
+                                    placeholder = { Text("e.g. A1B2C3") },
+                                    singleLine = true,
+                                )
+                                joinErr?.let {
+                                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            WhiteButton(text = if (joinBusy) "Joining..." else "Join Room") {
+                                if (!joinBusy && joinCode.isNotBlank()) {
+                                    joinBusy = true
+                                    joinErr = null
+                                    partyScope.launch {
+                                        DesktopWatchTogether.fetchRoom(joinCode)
+                                            .onSuccess { room ->
+                                                val link = com.lagradost.cloudstream3.utils.newExtractorLink(
+                                                    source = room.sourceName,
+                                                    name = room.mediaTitle,
+                                                    url = room.streamUrl,
+                                                    type = if (room.streamUrl.contains(".m3u8", ignoreCase = true)) {
+                                                        com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8
+                                                    } else {
+                                                        com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO
+                                                    },
+                                                )
+                                                activePlayerRequest = InbuiltPlayerRequest(
+                                                    title = room.mediaTitle,
+                                                    links = listOf(link),
+                                                    subtitles = emptyList(),
+                                                    initialLink = link,
+                                                    watchPartyCode = room.code,
+                                                    isWatchPartyHost = false,
+                                                )
+                                                showJoinPartyDialog = false
+                                            }
+                                            .onFailure { joinErr = it.message ?: "Failed to join room" }
+                                        joinBusy = false
+                                    }
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(enabled = !joinBusy, onClick = { showJoinPartyDialog = false }) { Text("Cancel") }
+                        },
+                    )
+                }
                 if (showDonateDialog) {
                     DonateDialog(
                         onDismiss = {
@@ -701,6 +768,7 @@ fun main(args: Array<String>) {
 private fun DesktopTopHeader(
     activeTab: DesktopTab,
     activeThemeMode: CloudStreamThemeMode,
+    onOpenParty: () -> Unit = {},
     onCycleTheme: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -757,33 +825,41 @@ private fun DesktopTopHeader(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Surface(
-            onClick = onCycleTheme,
-            interactionSource = interactionSource,
-            shape = RoundedCornerShape(10.dp),
-            color = bgColor,
-            border = BorderStroke(1.dp, borderColor),
-            modifier = Modifier
-                .hoverable(interactionSource)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                },
-        ) {
-            AnimatedContent(
-                targetState = activeThemeMode,
-                transitionSpec = {
-                    (fadeIn(tween(150)) + slideInVertically { it / 3 }) togetherWith
-                        (fadeOut(tween(120)) + slideOutVertically { -it / 3 })
-                },
-                label = "ThemeLabelAnim",
-            ) { mode ->
-                Text(
-                    text = "$themeGlyph Theme: ${mode.name}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+                onClick = onOpenParty,
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text("👥 Party", style = MaterialTheme.typography.labelMedium)
+            }
+            Surface(
+                onClick = onCycleTheme,
+                interactionSource = interactionSource,
+                shape = RoundedCornerShape(10.dp),
+                color = bgColor,
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier
+                    .hoverable(interactionSource)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    },
+            ) {
+                AnimatedContent(
+                    targetState = activeThemeMode,
+                    transitionSpec = {
+                        (fadeIn(tween(150)) + slideInVertically { it / 3 }) togetherWith
+                            (fadeOut(tween(120)) + slideOutVertically { -it / 3 })
+                    },
+                    label = "ThemeLabelAnim",
+                ) { mode ->
+                    Text(
+                        text = "$themeGlyph Theme: ${mode.name}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                }
             }
         }
     }
