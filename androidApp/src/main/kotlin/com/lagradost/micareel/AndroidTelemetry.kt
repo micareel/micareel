@@ -35,10 +35,24 @@ object AndroidTelemetry {
     private fun getOrCreateDeviceId(context: Context): String {
         val prefs = AndroidNetworkConfig.preferences(context)
         val existing = prefs.getString(PREF_DEVICE_ID, "").orEmpty().trim()
-        if (existing.isNotEmpty()) return existing
-        val generated = UUID.randomUUID().toString()
-        prefs.edit().putString(PREF_DEVICE_ID, generated).apply()
-        return generated
+        if (existing.isNotEmpty() && existing.startsWith("a-")) return existing
+        val androidId = runCatching {
+            android.provider.Settings.Secure.getString(
+                context.contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID,
+            ).orEmpty()
+        }.getOrDefault("")
+        val stableId = if (androidId.isNotBlank()) {
+            val hash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(androidId.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .take(24)
+            "a-$hash"
+        } else {
+            "a-${UUID.randomUUID()}"
+        }
+        prefs.edit().putString(PREF_DEVICE_ID, stableId).apply()
+        return stableId
     }
 
     private fun getOrCreateFirstSeen(context: Context, now: Long): Long {

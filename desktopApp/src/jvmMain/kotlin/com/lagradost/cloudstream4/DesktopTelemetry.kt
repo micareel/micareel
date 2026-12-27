@@ -33,10 +33,21 @@ object DesktopTelemetry {
 
     private fun getOrCreateDeviceId(): String {
         val existing = deviceIdPref.get().trim()
-        if (existing.isNotEmpty()) return existing
-        val generated = UUID.randomUUID().toString()
-        deviceIdPref.set(generated)
-        return generated
+        if (existing.isNotEmpty() && existing.startsWith("w-")) return existing
+        val raw = buildString {
+            append(System.getenv("COMPUTERNAME").orEmpty())
+            append("|")
+            append(System.getenv("USERNAME").orEmpty())
+            append("|")
+            append(System.getProperty("os.arch").orEmpty())
+        }
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(24)
+        val stableId = "w-$hash"
+        deviceIdPref.set(stableId)
+        return stableId
     }
 
     private fun getOrCreateFirstSeen(now: Long): Long {
