@@ -99,8 +99,13 @@ enum class DesktopTab(
 }
 
 fun main(args: Array<String>) {
-    val startupRepoArg = args.firstOrNull { it.startsWith("cloudstreamrepo://", ignoreCase = true) }
-    if (!SingleInstanceGuard.tryAcquireOrForward(startupRepoArg)) {
+    val startupArg = args.firstOrNull {
+        it.startsWith("cloudstreamrepo://", ignoreCase = true) ||
+            it.endsWith(".cs3", ignoreCase = true)
+    }
+    val startupRepoArg = startupArg?.takeIf { it.startsWith("cloudstreamrepo://", ignoreCase = true) }
+    val startupCs3Arg = startupArg?.takeIf { it.endsWith(".cs3", ignoreCase = true) }
+    if (!SingleInstanceGuard.tryAcquireOrForward(startupArg)) {
         exitProcess(0)
     }
     application {
@@ -125,9 +130,10 @@ fun main(args: Array<String>) {
                 .build()
         }
         val initialRepoArg = remember { startupRepoArg }
+        val initialCs3Arg = remember { startupCs3Arg }
     val windowState = rememberWindowState(width = 1280.dp, height = 800.dp)
     var activeTab by remember {
-        mutableStateOf(if (initialRepoArg != null) DesktopTab.Extensions else DesktopTab.Home)
+        mutableStateOf(if (initialRepoArg != null || initialCs3Arg != null) DesktopTab.Extensions else DesktopTab.Home)
     }
     var sidebarExpanded by remember { mutableStateOf(true) }
     var selectedMedia by remember { mutableStateOf<SearchResponse?>(null) }
@@ -204,16 +210,36 @@ fun main(args: Array<String>) {
         }
         LaunchedEffect(window, extensionsViewModel) {
             enableWindows11DwmAnimations(window)
+            initialCs3Arg?.let { cs3Path ->
+                val srcFile = File(cs3Path)
+                if (srcFile.isFile) {
+                    val extDir = File(DesktopRepositoryManager.defaultDataDir(), "Extensions").apply { mkdirs() }
+                    runCatching { srcFile.copyTo(File(extDir, srcFile.name), overwrite = true) }
+                    extensionsViewModel.onAction(ExtensionsAction.Init)
+                }
+            }
             SingleInstanceGuard.listenForMessages { msg ->
                 windowState.isMinimized = false
                 window.toFront()
                 window.requestFocus()
-                if (msg.startsWith("cloudstreamrepo://", ignoreCase = true)) {
-                    activeTab = DesktopTab.Extensions
-                    selectedMedia = null
-                    extensionsViewModel.onAction(
-                        ExtensionsAction.SetRepositoryDialog(AddRepositoryDialog(url = msg)),
-                    )
+                when {
+                    msg.startsWith("cloudstreamrepo://", ignoreCase = true) -> {
+                        activeTab = DesktopTab.Extensions
+                        selectedMedia = null
+                        extensionsViewModel.onAction(
+                            ExtensionsAction.SetRepositoryDialog(AddRepositoryDialog(url = msg)),
+                        )
+                    }
+                    msg.endsWith(".cs3", ignoreCase = true) -> {
+                        val srcFile = File(msg)
+                        if (srcFile.isFile) {
+                            val extDir = File(DesktopRepositoryManager.defaultDataDir(), "Extensions").apply { mkdirs() }
+                            runCatching { srcFile.copyTo(File(extDir, srcFile.name), overwrite = true) }
+                            activeTab = DesktopTab.Extensions
+                            selectedMedia = null
+                            extensionsViewModel.onAction(ExtensionsAction.Init)
+                        }
+                    }
                 }
             }
         }

@@ -1,6 +1,8 @@
 package com.lagradost.micareel
 
+import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -10,12 +12,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.lagradost.cloudstream4.theme.CloudStreamTheme
 import com.lagradost.cloudstream4.theme.CloudStreamThemeMode
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         com.lagradost.cloudstream3.CommonActivity.activity = this
         enableEdgeToEdge()
+        handleIncomingCs3Intent(intent)
 
         val prefs = AndroidNetworkConfig.preferences(this)
         val savedTheme = CloudStreamThemeMode.entries.firstOrNull {
@@ -33,6 +37,34 @@ class MainActivity : ComponentActivity() {
                     },
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingCs3Intent(intent)
+    }
+
+    private fun handleIncomingCs3Intent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        val rawName = uri.lastPathSegment?.substringAfterLast('/') ?: return
+        val isCs3 = rawName.endsWith(".cs3", ignoreCase = true) ||
+            uri.toString().contains(".cs3", ignoreCase = true)
+        if (!isCs3) return
+
+        val safeName = rawName.substringAfterLast(':')
+            .let { if (it.endsWith(".cs3", ignoreCase = true)) it else "$it.cs3" }
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        runCatching {
+            val extDir = File(File(filesDir, "MicaReel"), "Extensions").apply { mkdirs() }
+            val dest = File(extDir, safeName)
+            contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+            Toast.makeText(this, "Installed extension: $safeName", Toast.LENGTH_SHORT).show()
+        }.onFailure { err ->
+            Toast.makeText(this, "Failed to import .cs3: ${err.message}", Toast.LENGTH_SHORT).show()
         }
     }
 }

@@ -40,6 +40,10 @@ Root: HKCU; Subkey: "Software\Classes\cloudstreamrepo"; ValueType: string; Value
 Root: HKCU; Subkey: "Software\Classes\cloudstreamrepo"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKCU; Subkey: "Software\Classes\cloudstreamrepo\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
 Root: HKCU; Subkey: "Software\Classes\cloudstreamrepo\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\.cs3"; ValueType: string; ValueName: ""; ValueData: "MicaReel.cs3"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\MicaReel.cs3"; ValueType: string; ValueName: ""; ValueData: "MicaReel Extension File"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\MicaReel.cs3\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKCU; Subkey: "Software\Classes\MicaReel.cs3\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall
