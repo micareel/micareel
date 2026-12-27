@@ -44,6 +44,13 @@ sealed class DesktopSource {
         override val subtitle: String = "themoviedb.org (Built-in KMP)"
     }
 
+    /** All installed extensions shown as one catalog, see [MergedCatalog]. */
+    data object AllSources : DesktopSource() {
+        override val id: String = "builtin:all"
+        override val displayName: String = "All Sources"
+        override val subtitle: String = "Every installed extension"
+    }
+
     data class AndroidCs3Plugin(
         val internalName: String,
         override val displayName: String,
@@ -67,6 +74,38 @@ data class TaggedSearchResult(
 class DesktopMediaRepository {
     private val tmdbProvider: MainAPI = object : TmdbProvider() {
         override val useMetaLoadResponse: Boolean = true
+    }
+
+    @Volatile
+    private var installedSources: List<DesktopSource> = emptyList()
+
+    val merged = MergedCatalog(
+        backend = object : MergedBackend {
+            override fun sources(): List<DesktopSource> = installedSources
+
+            override suspend fun search(source: DesktopSource, query: String): List<SearchResponse> =
+                this@DesktopMediaRepository.search(source, query)
+
+            override suspend fun load(source: DesktopSource, item: SearchResponse): LoadResponse? =
+                withContext(Dispatchers.IO) {
+                    providersFor(source, item.apiName).firstNotNullOfOrNull { api ->
+                        runCatching { retryTransientNetwork { api.load(item.url) } }
+                            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                            .getOrNull()
+                    }
+                }
+
+            override suspend fun links(source: DesktopSource, apiName: String, data: String): ExtractedMediaLinks =
+                extractLinks(withContext(Dispatchers.IO) { providersFor(source, apiName) }, data)
+        },
+        probe = HttpLinkProbe,
+        scoreFile = java.io.File(DesktopRepositoryManager.defaultDataDir(), "merged_sources.json"),
+    )
+
+    /** An extension can register several providers. Use the one the item came from when it is known. */
+    private suspend fun providersFor(source: DesktopSource, apiName: String): List<MainAPI> {
+        val all = resolveProviders(source)
+        return all.filter { it.name == apiName }.ifEmpty { all }
     }
 
     private val cachedHomeRows = ConcurrentHashMap<String, List<HomePageList>>()
@@ -155,13 +194,21 @@ class DesktopMediaRepository {
                     filePath = plugin.downloadLocation!!,
                 )
             }
-        return listOf(DesktopSource.Tmdb) + pluginSources
+        val sources = listOf(DesktopSource.Tmdb) + pluginSources
+        if (sources != installedSources) {
+            installedSources = sources
+            merged.reset()
+            cachedDetails.keys.removeAll { it.startsWith("${DesktopSource.AllSources.id}|") }
+        }
+        return sources
     }
 
     fun getCachedHomeRows(sourceId: String): List<HomePageList>? = cachedHomeRows[sourceId]
 
     private suspend fun resolveProviders(source: DesktopSource): List<MainAPI> = when (source) {
         DesktopSource.Tmdb -> listOf(tmdbProvider)
+        // Never asked directly, MergedCatalog asks the extensions behind it
+        DesktopSource.AllSources -> emptyList()
         is DesktopSource.AndroidCs3Plugin -> {
             val providers = DesktopCs3Loader.loadProviders(source.filePath).getOrThrow()
             if (providers.isEmpty()) {
@@ -410,6 +457,9 @@ class DesktopMediaRepository {
     suspend fun loadDetails(source: DesktopSource, url: String): LoadResponse? = withContext(Dispatchers.IO) {
         val cacheKey = "${source.id}|$url"
         cachedDetails[cacheKey]?.let { return@withContext it }
+        if (source is DesktopSource.AllSources) {
+            return@withContext merged.loadDetails(url).also { cachedDetails[cacheKey] = it }
+        }
 
         inFlightDetails[cacheKey]?.let { existing ->
             runCatching { existing.await() }.getOrNull()?.let { return@withContext it }
@@ -471,22 +521,37 @@ class DesktopMediaRepository {
         }.getOrElse { emptyList() }
     }
 
+    /** @property session set for merged shows, where more links keep arriving during playback */
     data class ExtractedMediaLinks(
         val links: List<ExtractorLink>,
         val subtitles: List<SubtitleFile>,
+        val session: MergedLinkSession? = null,
     )
 
     private val extractionScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
     )
 
-    suspend fun loadLinks(source: DesktopSource, data: String): ExtractedMediaLinks {
+    /** @param waitForAll only matters for merged shows: wait for every extension instead of the first good link */
+    suspend fun loadLinks(
+        source: DesktopSource,
+        data: String,
+        waitForAll: Boolean = false,
+    ): ExtractedMediaLinks {
+        if (source is DesktopSource.AllSources) {
+            val session = merged.openLinks(data, waitForAll)
+            val links = session.links.value.map { it.link }
+            return ExtractedMediaLinks(links, session.subtitlesFor(links.first().url), session)
+        }
         if (source is DesktopSource.Tmdb) {
             throw IllegalStateException(
                 "TMDB is a metadata catalog and does not host playable video streams. Search this title in Search to stream from an installed extension."
             )
         }
-        val providers = withContext(Dispatchers.IO) { resolveProviders(source) }
+        return extractLinks(withContext(Dispatchers.IO) { resolveProviders(source) }, data)
+    }
+
+    private suspend fun extractLinks(providers: List<MainAPI>, data: String): ExtractedMediaLinks {
         val links = Collections.synchronizedList(mutableListOf<ExtractorLink>())
         val subtitles = Collections.synchronizedList(mutableListOf<SubtitleFile>())
         var lastError: Throwable? = null

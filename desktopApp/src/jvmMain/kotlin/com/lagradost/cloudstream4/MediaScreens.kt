@@ -536,7 +536,12 @@ fun DesktopHomeScreen(
     }
 }
 
+/** Whether the same show from several extensions is shown as one card. */
+internal const val MERGE_SHOWS_PREFERENCE = "desktop_merge_shows"
+
 private object DesktopSearchUiCache {
+    var searchedQuery: String = ""
+    var searchComplete: Boolean = false
     var query: String = ""
     var searchAllSources: Boolean = false
     var results: List<TaggedSearchResult> = emptyList()
@@ -569,7 +574,15 @@ fun DesktopSearchScreen(
     var filter by remember { mutableStateOf(DesktopSearchUiCache.filter) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var skipNextClear by remember { mutableStateOf(false) }
+    var searchedQuery by remember { mutableStateOf(DesktopSearchUiCache.searchedQuery) }
+    var searchComplete by remember { mutableStateOf(DesktopSearchUiCache.searchComplete) }
+    val mergeShowsPref = remember { FilePreferenceStore().getBoolean(MERGE_SHOWS_PREFERENCE, true) }
+    val mergeShows = mergeShowsPref.collectPreferenceState()
 
+    LaunchedEffect(searchedQuery, searchComplete) {
+        DesktopSearchUiCache.searchedQuery = searchedQuery
+        DesktopSearchUiCache.searchComplete = searchComplete
+    }
     LaunchedEffect(query, searchAllSources, results, hasSearched, error, filter) {
         DesktopSearchUiCache.query = query
         DesktopSearchUiCache.searchAllSources = searchAllSources
@@ -614,6 +627,8 @@ fun DesktopSearchScreen(
             hasSearched = true
             error = null
             results = emptyList()
+            searchedQuery = trimmed
+            searchComplete = false
             if (searchAllSources) {
                 remainingSources = availableSources.size
                 runCatching {
@@ -629,6 +644,7 @@ fun DesktopSearchScreen(
                     if (results.isEmpty()) error = err.message ?: "Search failed"
                 }
                 remainingSources = 0
+                searchComplete = true
             } else {
                 val active = selectedSource!!
                 runCatching {
@@ -668,6 +684,25 @@ fun DesktopSearchScreen(
             SearchTypeFilter.All -> results
             SearchTypeFilter.Movies -> results.filter { it.item.type == TvType.Movie || it.item.type == TvType.AnimeMovie }
             SearchTypeFilter.Series -> results.filter { it.item.type == TvType.TvSeries || it.item.type == TvType.Anime }
+        }
+    }
+
+    val mergedShows = remember(results, searchedQuery, searchAllSources, mergeShows) {
+        if (searchAllSources && mergeShows) {
+            // A title that only TMDB knows can not be played
+            MergedTitles.rank(MergedTitles.merge(results), searchedQuery).filter { it.sourceCount > 0 }
+        } else {
+            emptyList()
+        }
+    }
+    LaunchedEffect(mergedShows, searchComplete) {
+        repository.merged.remember(mergedShows, complete = searchComplete)
+    }
+    val filteredShows = remember(mergedShows, filter) {
+        when (filter) {
+            SearchTypeFilter.All -> mergedShows
+            SearchTypeFilter.Movies -> mergedShows.filter { it.id.kind == MergedKind.Movie }
+            SearchTypeFilter.Series -> mergedShows.filter { it.id.kind == MergedKind.Series }
         }
     }
 
@@ -777,6 +812,13 @@ fun DesktopSearchScreen(
                         onClick = { searchAllSources = !searchAllSources },
                         label = { Text("All Sources") },
                     )
+                    if (searchAllSources) {
+                        FilterChip(
+                            selected = mergeShows,
+                            onClick = { mergeShowsPref.set(!mergeShows) },
+                            label = { Text("One card per show") },
+                        )
+                    }
                     SearchTypeFilter.entries.forEach { option ->
                         FilterChip(
                             selected = filter == option,
@@ -809,13 +851,30 @@ fun DesktopSearchScreen(
                             )
                         }
                     }
-                    filteredResults.isEmpty() -> {
+                    (if (searchAllSources && mergeShows) filteredShows.isEmpty() else filteredResults.isEmpty()) -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                text = "No results found for \"$query\".",
+                                text = if (loading) "Searching..." else "No results found for \"$searchedQuery\".",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                    }
+                    searchAllSources && mergeShows -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 164.dp),
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(bottom = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            items(filteredShows, key = { it.id.url }) { show ->
+                                MediaPosterCard(
+                                    item = show.toSearchResponse(),
+                                    onClick = { onOpenDetails(show.toSearchResponse(), DesktopSource.AllSources.id) },
+                                    subtitleOverride = if (show.sourceCount == 1) "1 source" else "${show.sourceCount} sources",
+                                )
+                            }
                         }
                     }
                     searchAllSources -> {
@@ -1319,6 +1378,18 @@ fun DesktopMediaDetailsView(
                                         }
                                     }
                                 }
+                                if (selectedSource is DesktopSource.AllSources) {
+                                    val names = remember(loaded) { repository.merged.sourceNames(loaded.url) }
+                                    Text(
+                                        text = when {
+                                            names.isEmpty() -> "None of your extensions has this title right now."
+                                            names.size <= 6 -> "Found in: ${names.joinToString()}"
+                                            else -> "Found in: ${names.take(6).joinToString()} and ${names.size - 6} more"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 loaded.plot?.takeIf { it.isNotBlank() }?.let { plot ->
                                     Text(
                                         text = plot,
@@ -1688,9 +1759,12 @@ private fun StreamPickerDialog(
         onDismiss()
     }
 
+    // The player takes over the session, so it must stay open then
+    var handedOver by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
         onDispose {
             extractJob?.cancel()
+            if (!handedOver) extracted?.session?.close()
         }
     }
 
@@ -1704,11 +1778,13 @@ private fun StreamPickerDialog(
         extractJob = scope.launch {
             loading = true
             error = null
-            runCatching { repository.loadLinks(source, data) }
+            val autoPlay = mode == StreamDialogMode.Play && autoLaunchInbuilt
+            runCatching { repository.loadLinks(source, data, waitForAll = !autoPlay) }
                 .onSuccess {
                     extracted = it
                     selectedSubtitle = it.subtitles.firstOrNull()
-                    if (mode == StreamDialogMode.Play && autoLaunchInbuilt && it.links.isNotEmpty()) {
+                    if (autoPlay && it.links.isNotEmpty()) {
+                        handedOver = true
                         onPlayInbuilt(
                             InbuiltPlayerRequest(
                                 title = title,
@@ -1716,6 +1792,7 @@ private fun StreamPickerDialog(
                                 subtitles = it.subtitles,
                                 initialLink = it.links.first(),
                                 initialSubtitle = it.subtitles.firstOrNull(),
+                                linkSession = it.session,
                             )
                         )
                     }
@@ -1749,7 +1826,13 @@ private fun StreamPickerDialog(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                        Text("Loading stream...", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = if (source is DesktopSource.AllSources) {
+                                "Looking for a working source in all your extensions..."
+                            } else {
+                                "Loading stream..."
+                            },
+                            style = MaterialTheme.typography.bodyMedium)
                     }
                     error != null -> Text(
                         text = error ?: "Failed to load stream",
@@ -1883,6 +1966,7 @@ private fun StreamPickerDialog(
                             items(links, key = { "${it.url}_${it.name}" }) { link ->
                                 StreamLinkCard(
                                     link = link,
+                                    sourceName = extracted?.session?.sourceOf(link.url)?.displayName,
                                     actionLabel = if (mode == StreamDialogMode.Download) "⬇ Download" else "▶ Play",
                                     onCopy = {
                                         runCatching {
@@ -1910,6 +1994,7 @@ private fun StreamPickerDialog(
                                                 launchStatus = "Download launch failed: ${err.message}"
                                             }
                                         } else if (selectedPlayer.type == WindowsVideoPlayer.Inbuilt) {
+                                            handedOver = true
                                             onPlayInbuilt(
                                                 InbuiltPlayerRequest(
                                                     title = title,
@@ -1917,6 +2002,7 @@ private fun StreamPickerDialog(
                                                     subtitles = subs,
                                                     initialLink = link,
                                                     initialSubtitle = selectedSubtitle,
+                                                    linkSession = extracted?.session,
                                                 )
                                             )
                                         } else {
@@ -1950,6 +2036,7 @@ private fun StreamPickerDialog(
 @Composable
 private fun StreamLinkCard(
     link: ExtractorLink,
+    sourceName: String?,
     actionLabel: String,
     onCopy: () -> Unit,
     onAction: () -> Unit,
@@ -1974,7 +2061,7 @@ private fun StreamLinkCard(
                 )
                 val qualityText = Qualities.getStringByInt(link.quality).ifBlank { "${link.quality}p" }
                 Text(
-                    text = "${link.source} • $qualityText • ${link.type.name}",
+                    text = "${sourceName ?: link.source} • $qualityText • ${link.type.name}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
