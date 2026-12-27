@@ -83,10 +83,12 @@ fun DesktopSettingsScreen(
 
     val settingsPath = remember { FilePreferenceStore.defaultSettingsFile().absolutePath }
 
+    val scrollState = rememberScrollState()
+    androidx.compose.foundation.layout.Box(modifier.fillMaxSize()) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
@@ -451,6 +453,8 @@ fun DesktopSettingsScreen(
                 )
             }
         }
+    }
+    VerticalBar(scrollState)
     }
 }
 

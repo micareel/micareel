@@ -12,6 +12,7 @@ import com.sun.jna.win32.StdCallLibrary
 import com.sun.jna.win32.W32APIOptions
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -35,6 +36,8 @@ data class MpvTrack(
     val title: String,
     val lang: String?,
     val selected: Boolean,
+    /** Set for subtitles that were added from a separate file */
+    val externalUrl: String? = null,
 ) {
     fun displayName(): String {
         val parts = listOfNotNull(
@@ -335,8 +338,13 @@ internal class MpvPlayerController private constructor(
         setInt64Option("wid", hwnd)
     }
 
+    private var initialized = false
+
+    /** Safe to call again: switching sources during startup must not initialize libmpv twice. */
+    @Synchronized
     fun initialize(cacheMs: Int): Boolean {
         if (released.get()) return false
+        if (initialized) return true
         val osName = System.getProperty("os.name").orEmpty().lowercase()
         val isWin = osName.contains("win")
         val isMac = osName.contains("mac")
@@ -361,6 +369,9 @@ internal class MpvPlayerController private constructor(
         api.mpv_set_option_string(handle, "swapchain-depth", "4")
         api.mpv_set_option_string(handle, "framedrop", "vo")
         api.mpv_set_option_string(handle, "keep-open", "yes")
+        // Downloads keep other languages in files next to the video
+        api.mpv_set_option_string(handle, "audio-file-auto", "fuzzy")
+        api.mpv_set_option_string(handle, "sub-auto", "no")
         api.mpv_set_option_string(handle, "osc", "no")
         api.mpv_set_option_string(handle, "osd-level", "1")
         api.mpv_set_option_string(handle, "osd-on-seek", "no")
@@ -385,6 +396,7 @@ internal class MpvPlayerController private constructor(
         val rc = api.mpv_initialize(handle)
         if (rc < 0) return false
 
+        initialized = true
         startEventLoop()
         return true
     }
@@ -447,9 +459,8 @@ internal class MpvPlayerController private constructor(
         if (!ua.isNullOrBlank()) {
             setStringProperty("user-agent", ua)
         }
-        if (referer.isNotBlank()) {
-            setStringProperty("referrer", referer)
-        }
+        // Also when blank, otherwise the referer of the previous source would be sent
+        setStringProperty("referrer", referer)
         val extraHeaders = headers.entries
             .filter { !it.key.equals("user-agent", ignoreCase = true) && !it.key.equals("referer", ignoreCase = true) }
             .map { "${it.key}: ${it.value}" }
@@ -574,7 +585,18 @@ internal class MpvPlayerController private constructor(
                 val title = obj["title"]?.jsonPrimitive?.content.orEmpty()
                 val lang = obj["lang"]?.jsonPrimitive?.content
                 val selected = obj["selected"]?.jsonPrimitive?.booleanOrNull ?: false
-                MpvTrack(id = id, type = type, title = title, lang = lang, selected = selected)
+                MpvTrack(id = id, type = type, title = title, lang = lang, selected = selected, externalUrl = obj["external-filename"]?.jsonPrimitive?.content)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun getChapters(): List<VideoChapter> {
+        if (released.get()) return emptyList()
+        val raw = getStringProperty("chapter-list") ?: return emptyList()
+        return runCatching {
+            json.parseToJsonElement(raw).jsonArray.mapNotNull { el ->
+                val seconds = el.jsonObject["time"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                VideoChapter(el.jsonObject["title"]?.jsonPrimitive?.content.orEmpty(), (seconds * 1000.0).toLong())
             }
         }.getOrDefault(emptyList())
     }
