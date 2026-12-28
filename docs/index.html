@@ -570,6 +570,9 @@
           <a class="btn" id="hero-apk-btn" href="https://github.com/micareel/micareel/releases/latest" target="_blank" rel="noopener">
             📱 Download Android APK
           </a>
+          <a class="btn" id="hero-deb-btn" href="https://github.com/micareel/micareel/releases/latest" target="_blank" rel="noopener">
+            🐧 Linux (.deb)
+          </a>
           <a class="btn" href="https://github.com/micareel/micareel" target="_blank" rel="noopener">
             View Source on GitHub
           </a>
@@ -733,7 +736,7 @@
           <h2>Get MicaReel</h2>
           <p>One-click Windows 11 installer, Android APK, or run directly from source with JDK 17.</p>
         </div>
-        <div class="shortcuts-wrap">
+        <div class="grid-3">
           <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; gap:14px;">
             <div>
               <h3>Windows 11 Installer (.exe)</h3>
@@ -753,8 +756,8 @@
           </div>
           <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; gap:14px;">
             <div>
-              <h3>Android App (.apk)</h3>
-              <p style="margin-top:6px;">Install <code>MicaReel-Android.apk</code> on your phone or tablet—comes with Media3 player, .cs3 support, swipe gestures, PiP, and inbuilt updater.</p>
+              <h3>Android &amp; TV App (.apk)</h3>
+              <p style="margin-top:6px;">Install <code>MicaReel-Android.apk</code> on your phone, tablet, <strong>Android TV, or FireStick</strong>—comes with Media3 player, D-Pad remote controls, swipe gestures, PiP, and inbuilt updater.</p>
               <p style="margin-top:8px; font-size:0.84rem; color:var(--text-muted);">
                 Enable <strong>Install unknown apps</strong> when prompted by Android.
               </p>
@@ -762,6 +765,18 @@
             <div style="display:flex; flex-wrap:wrap; gap:10px;">
               <a id="card-apk-btn" class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest">
                 📱 Download Android (.apk)
+              </a>
+            </div>
+          </div>
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; gap:14px;">
+            <div>
+              <h3>Linux Package (.deb)</h3>
+              <p style="margin-top:6px;">For Ubuntu, Debian, Mint &amp; Pop!_OS. Install the package along with <code>libmpv2</code> for built-in playback:</p>
+              <div class="code-box" style="margin-top:8px; font-size:0.78rem; padding:8px 10px;">sudo apt install ./MicaReel-Linux-*.deb libmpv2</div>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:10px;">
+              <a id="card-deb-btn" class="btn btn-primary" href="https://github.com/micareel/micareel/releases/latest">
+                🐧 Download Linux (.deb)
               </a>
             </div>
           </div>
@@ -933,6 +948,7 @@
         const latest = published.find((r) => !r.prerelease) || published[0];
         const latestExe = (latest.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".exe"));
         const latestApk = (latest.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
+        const latestDeb = (latest.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".deb"));
         if (latestExe && latestExe.browser_download_url) {
           const heroBtn = document.getElementById("hero-download-btn");
           const cardBtn = document.getElementById("card-download-btn");
@@ -954,6 +970,18 @@
             cardApkBtn.textContent = "📱 Download " + latestApk.name;
           }
         }
+        if (latestDeb && latestDeb.browser_download_url) {
+          const heroDebBtn = document.getElementById("hero-deb-btn");
+          const cardDebBtn = document.getElementById("card-deb-btn");
+          if (heroDebBtn) {
+            heroDebBtn.href = latestDeb.browser_download_url;
+            heroDebBtn.textContent = "🐧 " + latestDeb.name;
+          }
+          if (cardDebBtn) {
+            cardDebBtn.href = latestDeb.browser_download_url;
+            cardDebBtn.textContent = "🐧 Download " + latestDeb.name;
+          }
+        }
 
         if (!listEl) return;
         listEl.innerHTML = "";
@@ -961,6 +989,7 @@
           const isLatest = rel.id === latest.id || idx === 0;
           const exeAsset = (rel.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".exe"));
           const apkAsset = (rel.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk"));
+          const debAsset = (rel.assets || []).find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".deb"));
           const dateStr = rel.published_at ? new Date(rel.published_at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
 
           const row = document.createElement("div");
@@ -1008,6 +1037,16 @@
             apkDl.href = apkAsset.browser_download_url;
             apkDl.textContent = "📱 " + apkAsset.name;
             right.appendChild(apkDl);
+          }
+
+          if (debAsset && debAsset.browser_download_url) {
+            const debDl = document.createElement("a");
+            debDl.className = "btn";
+            debDl.style.padding = "7px 14px";
+            debDl.style.fontSize = "0.84rem";
+            debDl.href = debAsset.browser_download_url;
+            debDl.textContent = "🐧 " + debAsset.name;
+            right.appendChild(debDl);
           }
 
           const notes = document.createElement("a");

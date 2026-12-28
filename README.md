@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://micareel.github.io/micareel/">Website</a> •
-  <a href="https://github.com/micareel/micareel/releases/latest">Download Windows (.exe) &amp; Android (.apk)</a> •
+  <a href="https://github.com/micareel/micareel/releases/latest">Download Windows (.exe) • Android (.apk) • Linux (.deb)</a> •
   <a href="https://buymeacoffee.com/bughimer">Buy Me a Coffee</a>
 </p>
 
@@ -45,7 +45,11 @@
 ## Download & Install
 
 - **Windows 11:** Download **`MicaReel-Setup.exe`** from [GitHub Releases](https://github.com/micareel/micareel/releases/latest) or [micareel.github.io/micareel](https://micareel.github.io/micareel/) and double-click to install.
-- **Android:** Download **`MicaReel-Android.apk`** from [GitHub Releases](https://github.com/micareel/micareel/releases/latest) and install (allow *Install unknown apps* when prompted).
+- **Android &amp; Android TV / FireStick:** Download **`MicaReel-Android.apk`** from [GitHub Releases](https://github.com/micareel/micareel/releases/latest) and install (includes Leanback TV banner + D-Pad remote navigation; allow *Install unknown apps* when prompted).
+- **Linux (Ubuntu / Debian / Mint / Pop!_OS):** Download **`MicaReel-Linux.deb`** from [GitHub Releases](https://github.com/micareel/micareel/releases/latest) and install with `libmpv`:
+  ```bash
+  sudo apt install ./MicaReel-Linux-*.deb libmpv2
+  ```
 
 ---
 

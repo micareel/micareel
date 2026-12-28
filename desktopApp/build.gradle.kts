@@ -132,6 +132,10 @@ compose.desktop {
             }
             linux {
                 iconFile.set(iconsRoot.resolve("icon-linux.png"))
+                packageName = "micareel"
+                debMaintainer = "micareel@github.com"
+                menuGroup = "AudioVideo"
+                appCategory = "Video"
             }
         }
 

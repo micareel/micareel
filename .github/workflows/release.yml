@@ -1,4 +1,4 @@
-name: Build & Release MicaReel (Windows + Android)
+name: Build & Release MicaReel (Windows + Android + Linux)
 
 on:
   push:
@@ -22,12 +22,16 @@ jobs:
   build-windows-exe:
     runs-on: windows-latest
     environment: mica
+    outputs:
+      app_version: ${{ steps.resolve_version.outputs.app_version }}
+      release_tag: ${{ steps.resolve_version.outputs.release_tag }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
       - name: Resolve or auto-increment release version
+        id: resolve_version
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -62,6 +66,8 @@ jobs:
           Write-Host "Using MicaReel version: $ver (tag: $releaseTag)"
           echo "APP_VERSION=$ver" >> $env:GITHUB_ENV
           echo "RELEASE_TAG=$releaseTag" >> $env:GITHUB_ENV
+          echo "app_version=$ver" >> $env:GITHUB_OUTPUT
+          echo "release_tag=$releaseTag" >> $env:GITHUB_OUTPUT
 
           (Get-Content ".\desktopApp\build.gradle.kts" -Raw) `
             -replace 'packageVersion\s*=\s*"[^"]+"', "packageVersion = `"$ver`"" |
@@ -147,3 +153,56 @@ jobs:
           files: |
             desktopApp/build/compose/binaries/main/MicaReel-Setup-*.exe
             androidApp/build/outputs/apk/release/MicaReel-Android-*.apk
+
+  build-linux-deb:
+    needs: build-windows-exe
+    runs-on: ubuntu-latest
+    environment: mica
+    continue-on-error: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Apply release version to Gradle config
+        env:
+          APP_VERSION: ${{ needs.build-windows-exe.outputs.app_version }}
+        run: |
+          sed -i -E "s/packageVersion[[:space:]]*=[[:space:]]*\"[^\"]+\"/packageVersion = \"${APP_VERSION}\"/" desktopApp/build.gradle.kts
+          sed -i -E "s/const val CURRENT_VERSION = \"[^\"]+\"/const val CURRENT_VERSION = \"${APP_VERSION}\"/" desktopApp/src/jvmMain/kotlin/com/lagradost/cloudstream4/DesktopUpdateChecker.kt
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build Linux .deb package
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
+          APP_VERSION: ${{ needs.build-windows-exe.outputs.app_version }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :desktopApp:packageDeb --no-daemon
+          DEB=$(find desktopApp/build/compose/binaries/main/deb -name "*.deb" | head -n 1)
+          if [ -z "$DEB" ]; then
+            echo "Linux .deb package not found"
+            exit 1
+          fi
+          cp "$DEB" "desktopApp/build/compose/binaries/main/MicaReel-Linux-${APP_VERSION}.deb"
+
+      - name: Upload Linux .deb artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: MicaReel-Linux-Deb
+          path: desktopApp/build/compose/binaries/main/MicaReel-Linux-*.deb
+
+      - name: Attach Linux .deb to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.build-windows-exe.outputs.release_tag }}
+          files: desktopApp/build/compose/binaries/main/MicaReel-Linux-*.deb

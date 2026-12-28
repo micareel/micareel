@@ -126,6 +126,10 @@ internal object MpvNativeLoader {
             File(DesktopRepositoryManager.defaultDataDir(), "mpv"),
             if (isMacOs) File("/opt/homebrew/lib") else null,
             if (isMacOs) File("/usr/local/lib") else null,
+            if (!isWindows && !isMacOs) File("/usr/lib/x86_64-linux-gnu") else null,
+            if (!isWindows && !isMacOs) File("/usr/lib/aarch64-linux-gnu") else null,
+            if (!isWindows && !isMacOs) File("/usr/lib64") else null,
+            if (!isWindows && !isMacOs) File("/usr/lib") else null,
         )
         val libNames = when {
             isWindows -> listOf("libmpv-2.dll", "mpv-2.dll")
