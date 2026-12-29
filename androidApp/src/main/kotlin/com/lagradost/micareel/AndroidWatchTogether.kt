@@ -117,4 +117,27 @@ object AndroidWatchTogether {
             AndroidNetworkConfig.sharedOkHttpClient.newCall(req).execute().close()
         }
     }
+
+    /** Deletes stale watch rooms older than [maxAgeMs] (default 6 hours). */
+    suspend fun cleanupExpiredRooms(maxAgeMs: Long = 6L * 60L * 60L * 1000L) = withContext(Dispatchers.IO) {
+        runCatching {
+            val projectId = AndroidFirebaseSync.projectId
+            if (projectId.isBlank()) return@runCatching
+            val listUrl = "https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents/watch_rooms?pageSize=100"
+            val req = Request.Builder().url(listUrl).get().build()
+            val now = System.currentTimeMillis()
+            val staleCodes = AndroidNetworkConfig.sharedOkHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching
+                val obj = json.parseToJsonElement(resp.body.string()).jsonObject
+                val docs = obj["documents"] as? kotlinx.serialization.json.JsonArray ?: return@runCatching
+                docs.mapNotNull { el ->
+                    val d = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                    val name = d["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                    val updated = d["fields"]?.jsonObject?.get("updatedAtMs")?.jsonObject?.get("integerValue")?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                    if (now - updated > maxAgeMs) name.substringAfterLast('/') else null
+                }
+            }
+            staleCodes.forEach { deleteRoom(it) }
+        }
+    }
 }

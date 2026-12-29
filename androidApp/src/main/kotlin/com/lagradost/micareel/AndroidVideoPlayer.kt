@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -625,6 +626,7 @@ fun AndroidInbuiltPlayerScreen(
     LaunchedEffect(partyCode, partyIsHost) {
         val code = partyCode ?: return@LaunchedEffect
         if (partyIsHost) {
+            launch { AndroidWatchTogether.cleanupExpiredRooms() }
             while (true) {
                 val headersJson = runCatching {
                     Json.encodeToString(activeLink.headers)
@@ -632,7 +634,7 @@ fun AndroidInbuiltPlayerScreen(
                 val room = AndroidWatchRoomState(
                     code = code,
                     hostId = AndroidWatchTogether.clientId,
-                    mediaTitle = request.title,
+                    mediaTitle = currentTitle,
                     sourceName = request.source?.displayName ?: "MicaReel",
                     streamUrl = activeLink.url,
                     referer = activeLink.referer,
@@ -652,19 +654,75 @@ fun AndroidInbuiltPlayerScreen(
                 AndroidWatchTogether.fetchRoom(code)
                     .onSuccess { room ->
                         partyStatus = "Synced with Host ($code)"
-                        val expected = AndroidWatchTogether.expectedPositionMs(room)
-                        val drift = kotlin.math.abs(expected - exoPlayer.currentPosition)
-                        if (drift > 2_500L) {
-                            exoPlayer.seekTo(expected)
-                        }
-                        if (room.isPlaying && !exoPlayer.isPlaying) {
-                            exoPlayer.play()
-                        } else if (!room.isPlaying && exoPlayer.isPlaying) {
-                            exoPlayer.pause()
+                        if (room.streamUrl.isNotBlank() && room.streamUrl != activeLink.url) {
+                            val parsedHeaders = runCatching {
+                                Json.decodeFromString<Map<String, String>>(room.headersJson)
+                            }.getOrDefault(emptyMap())
+                            val resolvedType = com.lagradost.cloudstream3.utils.ExtractorLinkType.entries
+                                .firstOrNull { it.name.equals(room.linkType, ignoreCase = true) }
+                                ?: com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO
+                            val nextLink = com.lagradost.cloudstream3.utils.newExtractorLink(
+                                source = room.sourceName,
+                                name = room.mediaTitle,
+                                url = room.streamUrl,
+                                type = resolvedType,
+                            ) {
+                                this.referer = room.referer
+                                this.headers = parsedHeaders
+                            }
+                            currentTitle = room.mediaTitle
+                            currentLinks = listOf(nextLink)
+                            activeLink = nextLink
+                            playerError = null
+                            gestureHudText = "Host switched: ${room.mediaTitle}"
+                        } else {
+                            val expected = AndroidWatchTogether.expectedPositionMs(room)
+                            val drift = kotlin.math.abs(expected - exoPlayer.currentPosition)
+                            if (drift > 2_500L) {
+                                exoPlayer.seekTo(expected)
+                            }
+                            if (room.isPlaying && !exoPlayer.isPlaying) {
+                                exoPlayer.play()
+                            } else if (!room.isPlaying && exoPlayer.isPlaying) {
+                                exoPlayer.pause()
+                            }
                         }
                     }
                     .onFailure { partyStatus = it.message ?: "Disconnected" }
                 delay(1_500)
+            }
+        }
+    }
+
+    // Auto-pause when headphones or Bluetooth audio disconnects
+    DisposableEffect(context, exoPlayer) {
+        val noisyReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && exoPlayer.isPlaying) {
+                    exoPlayer.pause()
+                    gestureHudText = "🎧 Audio disconnected — Paused"
+                }
+            }
+        }
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        context.registerReceiver(noisyReceiver, filter)
+        onDispose { runCatching { context.unregisterReceiver(noisyReceiver) } }
+    }
+
+    // Pre-fetch next episode links once playback crosses 90%
+    var prefetchedNextEpIdx by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(currentTimeMs, totalTimeMs, currentEpIndex) {
+        val nextIdx = currentEpIndex + 1
+        val src = request.source ?: return@LaunchedEffect
+        if (nextIdx in request.episodes.indices &&
+            totalTimeMs > 30_000L &&
+            currentTimeMs >= (totalTimeMs * 0.90).toLong() &&
+            prefetchedNextEpIdx != nextIdx
+        ) {
+            prefetchedNextEpIdx = nextIdx
+            val nextEp = request.episodes[nextIdx]
+            launch(Dispatchers.IO) {
+                runCatching { repository.loadLinks(src, nextEp.data) }
             }
         }
     }
@@ -1070,6 +1128,23 @@ fun AndroidInbuiltPlayerScreen(
                             PlayerChipButton(
                                 text = "Audio/Sub",
                                 onClick = { activeDialog = AndroidPlayerDialog.Tracks },
+                            )
+                            PlayerChipButton(
+                                text = "Cast",
+                                onClick = {
+                                    val castIntent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(Uri.parse(activeLink.url), "video/*")
+                                        putExtra("title", currentTitle)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(castIntent, "Cast / Play on TV"))
+                                    }.onFailure {
+                                        runCatching {
+                                            context.startActivity(Intent(android.provider.Settings.ACTION_CAST_SETTINGS))
+                                        }
+                                    }
+                                },
                             )
                             PlayerChipButton(
                                 text = "⬇",
@@ -1661,6 +1736,12 @@ fun AndroidInbuiltPlayerScreen(
                     } else {
                         request.episodes
                     }
+                    val currentVisibleIdx = visibleEpisodes.indexOfFirst {
+                        request.episodes.indexOf(it) == currentEpIndex
+                    }
+                    val epListState = rememberLazyListState(
+                        initialFirstVisibleItemIndex = (currentVisibleIdx - 1).coerceAtLeast(0),
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (seasons.size > 1) {
                             FlowRow(
@@ -1676,7 +1757,10 @@ fun AndroidInbuiltPlayerScreen(
                                 }
                             }
                         }
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LazyColumn(
+                            state = epListState,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             itemsIndexed(visibleEpisodes) { _, ep ->
                                 val realIdx = request.episodes.indexOf(ep)
                                 val selected = realIdx == currentEpIndex

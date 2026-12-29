@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -553,6 +554,7 @@ fun DesktopInbuiltPlayerScreen(
         val code = partyCode ?: return@LaunchedEffect
         if (!fileLoaded) return@LaunchedEffect
         if (partyIsHost) {
+            launch { DesktopWatchTogether.cleanupExpiredRooms() }
             while (true) {
                 val headersJson = runCatching {
                     kotlinx.serialization.json.Json.encodeToString(activeLink.headers)
@@ -560,7 +562,7 @@ fun DesktopInbuiltPlayerScreen(
                 val room = WatchRoomState(
                     code = code,
                     hostId = DesktopWatchTogether.clientId,
-                    mediaTitle = request.title,
+                    mediaTitle = currentTitle,
                     sourceName = request.source?.displayName ?: "MicaReel",
                     streamUrl = activeLink.url,
                     referer = activeLink.referer,
@@ -582,18 +584,41 @@ fun DesktopInbuiltPlayerScreen(
                         partyStatus = "Synced with Host ($code)"
                         val mp = mpvController
                         if (mp != null) {
-                            val expected = DesktopWatchTogether.expectedPositionMs(room)
-                            val drift = kotlin.math.abs(expected - currentTimeMs)
-                            if (drift > 2_500L) {
-                                mp.seekToMs(expected)
-                                currentTimeMs = expected
-                            }
-                            if (room.isPlaying && mp.isPaused()) {
-                                mp.setPaused(false)
-                                isPlaying = true
-                            } else if (!room.isPlaying && !mp.isPaused()) {
-                                mp.setPaused(true)
-                                isPlaying = false
+                            if (room.streamUrl.isNotBlank() && room.streamUrl != activeLink.url) {
+                                val parsedHeaders = runCatching {
+                                    kotlinx.serialization.json.Json.decodeFromString<Map<String, String>>(room.headersJson)
+                                }.getOrDefault(emptyMap())
+                                val resolvedType = com.lagradost.cloudstream3.utils.ExtractorLinkType.entries
+                                    .firstOrNull { it.name.equals(room.linkType, ignoreCase = true) }
+                                    ?: com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO
+                                val nextLink = com.lagradost.cloudstream3.utils.newExtractorLink(
+                                    source = room.sourceName,
+                                    name = room.mediaTitle,
+                                    url = room.streamUrl,
+                                    type = resolvedType,
+                                ) {
+                                    this.referer = room.referer
+                                    this.headers = parsedHeaders
+                                }
+                                currentTitle = room.mediaTitle
+                                currentLinks = listOf(nextLink)
+                                activeLink = nextLink
+                                playerError = null
+                                osdMessage = "Host switched: ${room.mediaTitle}"
+                            } else {
+                                val expected = DesktopWatchTogether.expectedPositionMs(room)
+                                val drift = kotlin.math.abs(expected - currentTimeMs)
+                                if (drift > 2_500L) {
+                                    mp.seekToMs(expected)
+                                    currentTimeMs = expected
+                                }
+                                if (room.isPlaying && mp.isPaused()) {
+                                    mp.setPaused(false)
+                                    isPlaying = true
+                                } else if (!room.isPlaying && !mp.isPaused()) {
+                                    mp.setPaused(true)
+                                    isPlaying = false
+                                }
                             }
                         }
                     }
@@ -1085,11 +1110,15 @@ fun DesktopInbuiltPlayerScreen(
 
     // Episodes Switcher Dialog
     if (activeDialog == PlayerDialogType.Episodes) {
+        val epListState = rememberLazyListState(
+            initialFirstVisibleItemIndex = (currentEpIndex - 1).coerceAtLeast(0),
+        )
         PlayerModalWindow(
             title = "Episodes (${request.episodes.size})",
             onDismiss = { activeDialog = PlayerDialogType.None },
         ) {
             LazyColumn(
+                state = epListState,
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {

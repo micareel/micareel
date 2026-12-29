@@ -528,7 +528,7 @@ class DesktopMediaRepository {
         }
 
         if (links.isEmpty() && lastError != null) {
-            throw lastError!!
+            throw lastError
         }
 
         val sortedLinks = links

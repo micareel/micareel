@@ -297,6 +297,8 @@ fun main(args: Array<String>) {
         var showDonateDialog by remember { mutableStateOf(false) }
         var isStartupDonatePrompt by remember { mutableStateOf(false) }
         var showJoinPartyDialog by remember { mutableStateOf(false) }
+        val onboardingDonePref = remember { FilePreferenceStore().getBoolean("desktop_onboarding_repo_done", false) }
+        var showOnboardingDialog by remember { mutableStateOf(!onboardingDonePref.get() && repositoryManager.getRepositories().isEmpty()) }
         LaunchedEffect(Unit) {
             launch { DesktopTelemetry.sendHeartbeatIfDue() }
             if (DesktopFirebaseSync.isConfigured && DesktopFirebaseSync.loadSession() != null) {
@@ -699,6 +701,90 @@ fun main(args: Array<String>) {
                                     enteredPin = ""
                                 }
                             }
+                        },
+                    )
+                }
+                if (showOnboardingDialog) {
+                    val onboardScope = rememberCoroutineScope()
+                    var repoUrl by remember { mutableStateOf("") }
+                    var repoName by remember { mutableStateOf("") }
+                    var repoBusy by remember { mutableStateOf(false) }
+                    var repoErr by remember { mutableStateOf<String?>(null) }
+                    AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text("Welcome to MicaReel") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    "Add a repository to unlock sources and start streaming:",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    "1. Find a repository URL or shortcode (e.g., via Google search).\n" +
+                                        "2. Paste it below and click Add Repository.\n" +
+                                        "3. Open Extensions to download plugins.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = repoUrl,
+                                    onValueChange = { repoUrl = it; repoErr = null },
+                                    label = { Text("Repository URL or shortcode") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = repoName,
+                                    onValueChange = { repoName = it },
+                                    label = { Text("Name (optional)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                repoErr?.let {
+                                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            WhiteButton(text = if (repoBusy) "Adding..." else "Add Repository") {
+                                val trimmed = repoUrl.trim()
+                                if (trimmed.isEmpty()) {
+                                    repoErr = "Please enter a repository URL or shortcode"
+                                } else if (!repoBusy) {
+                                    repoBusy = true
+                                    repoErr = null
+                                    onboardScope.launch {
+                                        runCatching {
+                                            val (resolvedInfo, _) = repositoryManager.getPlugins(
+                                                com.lagradost.cloudstream4.viewmodels.RepositoryInfo(
+                                                    null,
+                                                    repoName.trim().ifBlank { "Repository" },
+                                                    trimmed,
+                                                    null,
+                                                ),
+                                                kotlin.uuid.Uuid.random(),
+                                            )
+                                            repositoryManager.updateRepositoryInfo(resolvedInfo)
+                                            extensionsViewModel.onAction(ExtensionsAction.Init)
+                                            onboardingDonePref.set(true)
+                                            activeTab = DesktopTab.Extensions
+                                            showOnboardingDialog = false
+                                        }.onFailure { err ->
+                                            repoErr = err.message ?: "Invalid repository URL or shortcode"
+                                        }
+                                        repoBusy = false
+                                    }
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                enabled = !repoBusy,
+                                onClick = {
+                                    onboardingDonePref.set(true)
+                                    showOnboardingDialog = false
+                                },
+                            ) { Text("Skip") }
                         },
                     )
                 }

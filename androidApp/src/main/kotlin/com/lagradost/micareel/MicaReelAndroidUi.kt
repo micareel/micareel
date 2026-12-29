@@ -149,6 +149,52 @@ fun MicaReelAndroidRoot(
             }
         }
     }
+    var localBackupStatus by remember { mutableStateOf<String?>(null) }
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val bundle = kotlinx.serialization.json.buildJsonObject {
+                        put("library", kotlinx.serialization.json.JsonPrimitive(libraryStore.exportJson()))
+                        put("repositories", kotlinx.serialization.json.JsonPrimitive(repoManager.exportRepositoriesJson()))
+                    }.toString()
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bundle.toByteArray(Charsets.UTF_8))
+                    }
+                    localBackupStatus = "Backup exported ✓"
+                }.onFailure { err ->
+                    localBackupStatus = "Export failed: ${err.message}"
+                }
+            }
+        }
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val raw = context.contentResolver.openInputStream(uri)?.use { input ->
+                        input.readBytes().toString(Charsets.UTF_8)
+                    }.orEmpty()
+                    val parsed = kotlinx.serialization.json.Json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject
+                    val libRaw = (parsed?.get("library") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: raw
+                    val repoRaw = (parsed?.get("repositories") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    val okLib = libraryStore.importJson(libRaw)
+                    val okRepo = if (!repoRaw.isNullOrBlank()) {
+                        repoManager.importRepositoriesJson(repoRaw).also {
+                            if (it) extensionsVm.onAction(ExtensionsAction.Init)
+                        }
+                    } else false
+                    localBackupStatus = if (okLib || okRepo) "Backup restored ✓" else "Invalid backup file"
+                }.onFailure { err ->
+                    localBackupStatus = "Import failed: ${err.message}"
+                }
+            }
+        }
+    }
     val mediaRepo = remember(context) { AndroidMediaRepository(context) }
     val libraryStore = remember(context) { AndroidLibraryStore(context) }
 
@@ -178,11 +224,20 @@ fun MicaReelAndroidRoot(
         extState.plugins.data.values.filter { !it.downloadLocation.isNullOrBlank() }
     }
     val sources = remember(downloadedPlugins) { mediaRepo.availableSources(downloadedPlugins) }
+    val appPrefs = remember(context) { AndroidNetworkConfig.preferences(context) }
     var activeSource by remember { mutableStateOf<AndroidSource>(AndroidSource.Tmdb) }
     LaunchedEffect(sources) {
-        if (sources.none { it.id == activeSource.id }) {
-            activeSource = sources.firstOrNull() ?: AndroidSource.Tmdb
+        val savedId = appPrefs.getString("android_last_source_id", null)
+        val restored = savedId?.let { id -> sources.firstOrNull { it.id == id } }
+        activeSource = when {
+            restored != null -> restored
+            sources.any { it.id == activeSource.id } -> activeSource
+            else -> sources.firstOrNull() ?: AndroidSource.Tmdb
         }
+    }
+    val selectAndRememberSource: (AndroidSource) -> Unit = { src ->
+        activeSource = src
+        appPrefs.edit().putString("android_last_source_id", src.id).apply()
     }
 
     var currentTab by remember { mutableStateOf(AndroidTab.Home) }
@@ -192,6 +247,12 @@ fun MicaReelAndroidRoot(
     var showDonateDialog by remember { mutableStateOf(false) }
     var showJoinPartyDialog by remember { mutableStateOf(false) }
     var showAddRepoDialog by remember { mutableStateOf(false) }
+    var showOnboardingDialog by remember {
+        mutableStateOf(
+            !AndroidNetworkConfig.preferences(context).getBoolean("android_onboarding_repo_done", false) &&
+                repoManager.getRepositories().isEmpty(),
+        )
+    }
     val androidPinStored = remember { AndroidNetworkConfig.preferences(context).getString("android_app_pin", "").orEmpty().trim() }
     var isAndroidUnlocked by remember(androidPinStored) { mutableStateOf(androidPinStored.isEmpty()) }
     var startupUpdateBanner by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
@@ -374,7 +435,7 @@ fun MicaReelAndroidRoot(
                     AndroidHomeScreen(
                         source = activeSource,
                         sources = sources,
-                        onSelectSource = { activeSource = it },
+                        onSelectSource = selectAndRememberSource,
                         refreshNonce = homeRefreshNonce,
                         onRefresh = { homeRefreshNonce++ },
                         mediaRepo = mediaRepo,
@@ -542,7 +603,7 @@ fun MicaReelAndroidRoot(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    activeSource = src
+                                    selectAndRememberSource(src)
                                     showSourcePicker = false
                                 },
                         ) {
@@ -852,6 +913,21 @@ fun MicaReelAndroidRoot(
                         }) { Text("Save") }
                     }
                     androidPinMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    Text("Local Backup (JSON)", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { exportBackupLauncher.launch("micareel_backup.json") },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Export") }
+                        OutlinedButton(
+                            onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Import") }
+                    }
+                    localBackupStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     OutlinedButton(
                         onClick = {
                             showSettings = false
@@ -934,6 +1010,92 @@ fun MicaReelAndroidRoot(
                         enteredPin = ""
                     }
                 }) { Text("Unlock") }
+            },
+        )
+    }
+
+    if (showOnboardingDialog) {
+        var repoUrl by remember { mutableStateOf("") }
+        var repoName by remember { mutableStateOf("") }
+        var repoBusy by remember { mutableStateOf(false) }
+        var repoErr by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Welcome to MicaReel") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Add a repository to unlock sources and start streaming:",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        "1. Find a repository URL or shortcode (e.g., via Google search).\n" +
+                            "2. Paste it below and tap Add Repository.\n" +
+                            "3. Open Extensions to install plugins.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = repoUrl,
+                        onValueChange = { repoUrl = it; repoErr = null },
+                        label = { Text("Repository URL or shortcode") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = repoName,
+                        onValueChange = { repoName = it },
+                        label = { Text("Name (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    repoErr?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !repoBusy,
+                    onClick = {
+                        val trimmed = repoUrl.trim()
+                        if (trimmed.isEmpty()) {
+                            repoErr = "Please enter a repository URL or shortcode"
+                        } else {
+                            repoBusy = true
+                            repoErr = null
+                            scope.launch {
+                                runCatching {
+                                    val (resolvedInfo, _) = repoManager.getPlugins(
+                                        RepositoryInfo(null, repoName.trim().ifBlank { "Repository" }, trimmed, null),
+                                        kotlin.uuid.Uuid.random(),
+                                    )
+                                    repoManager.updateRepositoryInfo(resolvedInfo)
+                                    extensionsVm.onAction(ExtensionsAction.Init)
+                                    AndroidNetworkConfig.preferences(context).edit()
+                                        .putBoolean("android_onboarding_repo_done", true)
+                                        .apply()
+                                    currentTab = AndroidTab.Extensions
+                                    showOnboardingDialog = false
+                                }.onFailure { err ->
+                                    repoErr = err.message ?: "Invalid repository URL or shortcode"
+                                }
+                                repoBusy = false
+                            }
+                        }
+                    },
+                ) { Text(if (repoBusy) "Adding..." else "Add Repository") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !repoBusy,
+                    onClick = {
+                        AndroidNetworkConfig.preferences(context).edit()
+                            .putBoolean("android_onboarding_repo_done", true)
+                            .apply()
+                        showOnboardingDialog = false
+                    },
+                ) { Text("Skip") }
             },
         )
     }
