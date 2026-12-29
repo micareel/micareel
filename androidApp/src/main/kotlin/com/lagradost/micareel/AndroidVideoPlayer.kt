@@ -228,6 +228,7 @@ fun AndroidInbuiltPlayerScreen(
     var switchingLabel by remember { mutableStateOf("") }
     var playerError by remember { mutableStateOf<String?>(null) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
+    var lastValidPlaybackPosMs by remember(request, currentEpIndex) { mutableLongStateOf(0L) }
     var totalTimeMs by remember { mutableLongStateOf(0L) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekSliderPos by remember { mutableFloatStateOf(0f) }
@@ -530,11 +531,13 @@ fun AndroidInbuiltPlayerScreen(
         }
 
         val isEpisodeChanged = loadedEpisodeIndex != currentEpIndex
+        val bestSavedPos = maxOf(savedPos, currentTimeMs, lastValidPlaybackPosMs)
         val resumeMs = if (isEpisodeChanged) {
             loadedEpisodeIndex = currentEpIndex
+            lastValidPlaybackPosMs = 0L
             request.mediaItem?.let { libraryStore.getSavedPositionMs(it.url, currentEpIndex) } ?: 0L
-        } else if (savedPos > 5_000L) {
-            savedPos
+        } else if (bestSavedPos > 5_000L) {
+            bestSavedPos
         } else {
             request.mediaItem?.let { libraryStore.getSavedPositionMs(it.url, currentEpIndex) } ?: 0L
         }
@@ -551,7 +554,7 @@ fun AndroidInbuiltPlayerScreen(
         if (hasReachedReady || playerError != null) return@LaunchedEffect
         delay(15_000)
         if (!hasReachedReady && playerError == null && exoPlayer.playbackState == Player.STATE_BUFFERING) {
-            val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
+            val nextLink = nextUntriedAfterCurrentAndroid(currentLinks, activeLink.url, triedUrls)
             if (nextLink != null) {
                 triedUrls = triedUrls + nextLink.url
                 gestureHudText = "Source timed out — trying ${nextLink.name.ifBlank { nextLink.source }} (${triedUrls.size}/${currentLinks.size})"
@@ -569,6 +572,9 @@ fun AndroidInbuiltPlayerScreen(
             if (!isSeeking) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 currentTimeMs = pos
+                if (pos > 5_000L && exoPlayer.playbackState == Player.STATE_READY) {
+                    lastValidPlaybackPosMs = pos
+                }
                 if (dur > 0L) {
                     seekSliderPos = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                 }
@@ -598,6 +604,7 @@ fun AndroidInbuiltPlayerScreen(
         }
         playerError = null
         currentTimeMs = 0L
+        lastValidPlaybackPosMs = 0L
         totalTimeMs = 0L
         seekSliderPos = 0f
         exoPlayer.stop()
@@ -842,13 +849,16 @@ fun AndroidInbuiltPlayerScreen(
                     onTap = { controlsVisible = !controlsVisible },
                     onDoubleTap = { offset ->
                         if (!isLocked) {
-                            val halfWidth = size.width / 2f
-                            if (offset.x < halfWidth) {
+                            val leftZone = size.width * 0.40f
+                            val rightZone = size.width * 0.60f
+                            if (offset.x < leftZone) {
                                 exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                            } else {
+                                gestureHudText = "⏪ -10s"
+                            } else if (offset.x > rightZone) {
                                 val target = (exoPlayer.currentPosition + 10_000L)
                                     .coerceAtMost(totalTimeMs.coerceAtLeast(exoPlayer.currentPosition + 10_000L))
                                 exoPlayer.seekTo(target)
+                                gestureHudText = "⏩ +10s"
                             }
                         }
                     },
@@ -920,6 +930,7 @@ fun AndroidInbuiltPlayerScreen(
                     onHorizontalDrag = { _, dragAmount ->
                         if (isLocked || !gestureAllowed) return@detectHorizontalDragGestures
                         dragDeltaPx += dragAmount
+                        if (kotlin.math.abs(dragDeltaPx) < 48f) return@detectHorizontalDragGestures
                         val dur = exoPlayer.duration.coerceAtLeast(totalTimeMs).coerceAtLeast(1L)
                         // Full screen width swipe = ~90 seconds seek (smooth & precise)
                         val deltaMs = ((dragDeltaPx / size.width.coerceAtLeast(400)) * 90_000f).toLong()
@@ -930,8 +941,8 @@ fun AndroidInbuiltPlayerScreen(
                         gestureHudText = "$arrow ${formatAndroidMs(targetMs)} ($sign${diffSec}s)"
                     },
                     onDragEnd = {
-                        if (isLocked) return@detectHorizontalDragGestures
-                        if (kotlin.math.abs(dragDeltaPx) > 12f) {
+                        if (isLocked || !gestureAllowed) return@detectHorizontalDragGestures
+                        if (kotlin.math.abs(dragDeltaPx) >= 48f) {
                             exoPlayer.seekTo(targetMs)
                             currentTimeMs = targetMs
                         }
