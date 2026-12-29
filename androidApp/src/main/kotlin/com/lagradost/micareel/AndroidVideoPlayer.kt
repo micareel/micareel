@@ -252,6 +252,17 @@ fun AndroidInbuiltPlayerScreen(
         }
     }
 
+    // Restore system brightness control when leaving the video player
+    DisposableEffect(activity) {
+        onDispose {
+            activity?.window?.let { win ->
+                val lp = win.attributes
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                win.attributes = lp
+            }
+        }
+    }
+
     // Enter landscape & immersive mode while player is open
     DisposableEffect(activity, isLandscape) {
         if (activity != null) {
