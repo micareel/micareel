@@ -327,23 +327,25 @@ fun MicaReelAndroidRoot(
         isExtracting = true
         extractionMessage = null
         extractionJob?.cancel()
+        val liveLinksFlow = kotlinx.coroutines.flow.MutableStateFlow<List<ExtractorLink>>(emptyList())
+        var playerLaunched = false
         extractionJob = scope.launch {
-            runCatching { mediaRepo.loadLinks(source, data) }
-                .onSuccess { extracted ->
-                    isExtracting = false
-                    if (extracted.links.isEmpty()) {
-                        extractionMessage = "No playable streams found for $title"
-                    } else {
-                        val link = extracted.links.first()
+            runCatching {
+                mediaRepo.loadLinksStreaming(source, data) { link, subs ->
+                    val updated = (liveLinksFlow.value + link).distinctBy { it.url }
+                    liveLinksFlow.value = updated
+                    if (!playerLaunched) {
+                        playerLaunched = true
+                        isExtracting = false
                         activePlayerRequest = AndroidPlayerRequest(
                             title = title,
-                            links = extracted.links,
-                            subtitles = extracted.subtitles,
+                            links = updated,
+                            subtitles = subs,
                             initialLink = link,
-                            initialSubtitle = extracted.subtitles.firstOrNull {
+                            initialSubtitle = subs.firstOrNull {
                                 val l = it.lang.lowercase()
                                 l.contains("english") || Regex("""\b(en|eng)\b""").containsMatchIn(l)
-                            } ?: extracted.subtitles.firstOrNull(),
+                            } ?: subs.firstOrNull(),
                             seriesName = item.name,
                             episodes = episodes,
                             currentEpisodeIndex = epIndex,
@@ -351,13 +353,23 @@ fun MicaReelAndroidRoot(
                             mediaItem = item,
                             watchPartyCode = hostPartyCode,
                             isWatchPartyHost = hostPartyCode != null,
+                            liveLinks = liveLinksFlow,
                         )
                     }
                 }
-                .onFailure { err ->
-                    isExtracting = false
+            }.onSuccess { extracted ->
+                isExtracting = false
+                if (!playerLaunched && extracted.links.isEmpty()) {
+                    extractionMessage = "No playable streams found for $title"
+                } else if (extracted.links.isNotEmpty()) {
+                    liveLinksFlow.value = extracted.links
+                }
+            }.onFailure { err ->
+                isExtracting = false
+                if (!playerLaunched) {
                     extractionMessage = err.message ?: "Failed to extract streams"
                 }
+            }
         }
     }
 

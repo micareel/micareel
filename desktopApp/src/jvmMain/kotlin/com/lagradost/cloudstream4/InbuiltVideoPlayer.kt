@@ -135,6 +135,26 @@ data class InbuiltPlayerRequest(
     val hasNextEpisode: Boolean get() = currentEpisodeIndex in 0 until episodes.lastIndex
 }
 
+private fun nextUntriedAfterCurrentDesktop(
+    links: List<ExtractorLink>,
+    currentUrl: String,
+    tried: Set<String>,
+): ExtractorLink? {
+    if (links.isEmpty()) return null
+    val curIdx = links.indexOfFirst { it.url == currentUrl }.coerceAtLeast(0)
+    for (i in (curIdx + 1) until links.size) {
+        if (links[i].url !in tried) return links[i]
+    }
+    for (i in 0 until curIdx) {
+        if (links[i].url !in tried) return links[i]
+    }
+    return null
+}
+
+private fun sortLinksByQualityDesktop(links: List<ExtractorLink>): List<ExtractorLink> =
+    links.distinctBy { it.url }
+        .sortedWith(compareByDescending<ExtractorLink> { it.quality }.thenBy { it.name.lowercase() })
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun DesktopInbuiltPlayerScreen(
@@ -463,7 +483,7 @@ fun DesktopInbuiltPlayerScreen(
             isPlaying = false
         }
         mp.onError = {
-            val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
+            val nextLink = nextUntriedAfterCurrentDesktop(currentLinks, activeLink.url, triedUrls)
             if (nextLink != null) {
                 triedUrls = triedUrls + nextLink.url
                 isBuffering = true
@@ -530,7 +550,7 @@ fun DesktopInbuiltPlayerScreen(
         if (playerError != null || fileLoaded) return@LaunchedEffect
         delay(15_000)
         if (playerError == null && !fileLoaded) {
-            val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
+            val nextLink = nextUntriedAfterCurrentDesktop(currentLinks, activeLink.url, triedUrls)
             if (nextLink != null) {
                 triedUrls = triedUrls + nextLink.url
                 isBuffering = true
@@ -1222,15 +1242,21 @@ fun DesktopInbuiltPlayerScreen(
 
     // In-player Source Switcher Dialog
     if (activeDialog == PlayerDialogType.Sources) {
+        val sortedLinks = remember(currentLinks) { sortLinksByQualityDesktop(currentLinks) }
+        val activeIdx = sortedLinks.indexOfFirst { it.url == activeLink.url }
+        val srcListState = rememberLazyListState(
+            initialFirstVisibleItemIndex = (activeIdx - 1).coerceAtLeast(0),
+        )
         PlayerModalWindow(
-            title = "Switch Stream Source (${currentLinks.size})",
+            title = "Switch Stream Source (${sortedLinks.size})",
             onDismiss = { activeDialog = PlayerDialogType.None },
         ) {
             LazyColumn(
+                state = srcListState,
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(currentLinks) { _, link ->
+                itemsIndexed(sortedLinks) { _, link ->
                     val selected = link.url == activeLink.url && link.name == activeLink.name
                     Surface(
                         shape = RoundedCornerShape(10.dp),

@@ -160,7 +160,28 @@ data class AndroidPlayerRequest(
     val mediaItem: SearchResponse? = null,
     val watchPartyCode: String? = null,
     val isWatchPartyHost: Boolean = false,
+    val liveLinks: kotlinx.coroutines.flow.StateFlow<List<ExtractorLink>>? = null,
 )
+
+private fun nextUntriedAfterCurrentAndroid(
+    links: List<ExtractorLink>,
+    currentUrl: String,
+    tried: Set<String>,
+): ExtractorLink? {
+    if (links.isEmpty()) return null
+    val curIdx = links.indexOfFirst { it.url == currentUrl }.coerceAtLeast(0)
+    for (i in (curIdx + 1) until links.size) {
+        if (links[i].url !in tried) return links[i]
+    }
+    for (i in 0 until curIdx) {
+        if (links[i].url !in tried) return links[i]
+    }
+    return null
+}
+
+private fun sortLinksByQualityAndroid(links: List<ExtractorLink>): List<ExtractorLink> =
+    links.distinctBy { it.url }
+        .sortedWith(compareByDescending<ExtractorLink> { it.quality }.thenBy { it.name.lowercase() })
 
 data class Media3TrackOption(
     val group: Tracks.Group,
@@ -182,11 +203,20 @@ fun AndroidInbuiltPlayerScreen(
     val scope = rememberCoroutineScope()
 
     var currentTitle by remember(request) { mutableStateOf(request.title) }
-    var currentLinks by remember(request) { mutableStateOf(request.links) }
+    var currentLinks by remember(request) { mutableStateOf(sortLinksByQualityAndroid(request.links)) }
     var currentSubtitles by remember(request) { mutableStateOf(request.subtitles) }
     var currentEpIndex by remember(request) { mutableIntStateOf(request.currentEpisodeIndex) }
     var activeLink by remember(request) { mutableStateOf(request.initialLink) }
     var activeSubtitle by remember(request) { mutableStateOf(request.initialSubtitle) }
+
+    LaunchedEffect(request.liveLinks) {
+        val flow = request.liveLinks ?: return@LaunchedEffect
+        flow.collect { incoming ->
+            if (incoming.isNotEmpty() && currentEpIndex == request.currentEpisodeIndex) {
+                currentLinks = sortLinksByQualityAndroid(currentLinks + incoming)
+            }
+        }
+    }
 
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -415,7 +445,7 @@ fun AndroidInbuiltPlayerScreen(
                     exoPlayer.playWhenReady = true
                     return
                 }
-                val nextLink = currentLinks.firstOrNull { it.url !in triedUrls }
+                val nextLink = nextUntriedAfterCurrentAndroid(currentLinks, activeLink.url, triedUrls)
                 if (nextLink != null) {
                     triedUrls = triedUrls + nextLink.url
                     isBuffering = true
@@ -1414,12 +1444,20 @@ fun AndroidInbuiltPlayerScreen(
             )
         }
         AndroidPlayerDialog.Sources -> {
+            val sortedLinks = remember(currentLinks) { sortLinksByQualityAndroid(currentLinks) }
+            val activeIdx = sortedLinks.indexOfFirst { it.url == activeLink.url }
+            val srcListState = rememberLazyListState(
+                initialFirstVisibleItemIndex = (activeIdx - 1).coerceAtLeast(0),
+            )
             AlertDialog(
                 onDismissRequest = { activeDialog = AndroidPlayerDialog.None },
-                title = { Text("Select Stream Source") },
+                title = { Text("Select Stream Source (${sortedLinks.size})") },
                 text = {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        itemsIndexed(currentLinks) { _, link ->
+                    LazyColumn(
+                        state = srcListState,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(sortedLinks) { _, link ->
                             val selected = link.url == activeLink.url
                             Surface(
                                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
@@ -1427,7 +1465,7 @@ fun AndroidInbuiltPlayerScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        triedUrls = setOf(link.url)
+                                        triedUrls = triedUrls + link.url
                                         activeLink = link
                                         activeDialog = AndroidPlayerDialog.None
                                     },

@@ -291,6 +291,43 @@ class AndroidMediaRepository(private val context: Context) {
         completed
     }
 
+    suspend fun loadLinksStreaming(
+        source: AndroidSource,
+        data: String,
+        onLinkFound: (ExtractorLink, List<SubtitleFile>) -> Unit,
+    ): ExtractedStreams = withContext(Dispatchers.IO) {
+        val providers = resolveProviders(source)
+        val links = Collections.synchronizedList(mutableListOf<ExtractorLink>())
+        val subs = Collections.synchronizedList(mutableListOf<SubtitleFile>())
+        val seenUrls = Collections.synchronizedSet(mutableSetOf<String>())
+
+        withTimeoutOrNull(25_000L) {
+            for (api in providers) {
+                val found = runCatching {
+                    api.loadLinks(
+                        data = data,
+                        isCasting = false,
+                        subtitleCallback = { sub -> subs.add(sub) },
+                        callback = { link ->
+                            if (seenUrls.add(link.url)) {
+                                links.add(link)
+                                onLinkFound(link, subs.toList().distinctBy { it.url })
+                            }
+                        },
+                    )
+                }.isSuccess
+                if (found && links.isNotEmpty()) break
+            }
+        }
+        val sortedLinks = links
+            .distinctBy { it.url }
+            .sortedWith(compareByDescending<ExtractorLink> { linkQualityScore(it) }.thenBy { it.name.lowercase() })
+        ExtractedStreams(
+            links = sortedLinks,
+            subtitles = subs.distinctBy { it.url },
+        )
+    }
+
     suspend fun loadLinks(source: AndroidSource, data: String): ExtractedStreams = withContext(Dispatchers.IO) {
         val providers = resolveProviders(source)
         val links = Collections.synchronizedList(mutableListOf<ExtractorLink>())
