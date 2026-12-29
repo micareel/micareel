@@ -149,6 +149,8 @@ fun MicaReelAndroidRoot(
             }
         }
     }
+    val mediaRepo = remember(context) { AndroidMediaRepository(context) }
+    val libraryStore = remember(context) { AndroidLibraryStore(context) }
     var localBackupStatus by remember { mutableStateOf<String?>(null) }
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -195,8 +197,6 @@ fun MicaReelAndroidRoot(
             }
         }
     }
-    val mediaRepo = remember(context) { AndroidMediaRepository(context) }
-    val libraryStore = remember(context) { AndroidLibraryStore(context) }
 
     LaunchedEffect(extensionsVm) {
         extensionsVm.onAction(ExtensionsAction.Init)
