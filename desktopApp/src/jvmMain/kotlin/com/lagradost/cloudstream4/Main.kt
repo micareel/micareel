@@ -712,18 +712,62 @@ fun main(args: Array<String>) {
                     var repoErr by remember { mutableStateOf<String?>(null) }
                     AlertDialog(
                         onDismissRequest = {},
-                        title = { Text("Welcome to MicaReel") },
+                        title = {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Welcome to MicaReel", fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Quick 1-time setup to start watching",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    "Add a repository to unlock sources and start streaming:",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                val steps = listOf(
+                                    "1" to "Find a repository link (repo.json / cloudstreamrepo://) or shortcode on Google.",
+                                    "2" to "Paste the link or shortcode in the box below.",
+                                    "3" to "Click \"Add Repository\" to load plugins automatically.",
+                                    "4" to "Open Extensions, install your favorite sources, then go to Home or Search!",
                                 )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        steps.forEach { (num, desc) ->
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                                ) {
+                                                    Text(
+                                                        text = num,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = desc,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                                 Text(
-                                    "1. Find a repository URL or shortcode (e.g., via Google search).\n" +
-                                        "2. Paste it below and click Add Repository.\n" +
-                                        "3. Open Extensions to download plugins.",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = "Tip: You can also double-click any .cs3 file on your PC to import it directly.",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 androidx.compose.material3.OutlinedTextField(
