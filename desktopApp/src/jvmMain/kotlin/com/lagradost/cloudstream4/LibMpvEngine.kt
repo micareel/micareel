@@ -505,6 +505,16 @@ internal class MpvPlayerController private constructor(
 
     fun getDurationMs(): Long = ((getDoubleProperty("duration") ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
 
+    fun getBufferedMs(): Long {
+        val cacheTimeSec = getDoubleProperty("demuxer-cache-time")
+        if (cacheTimeSec != null && cacheTimeSec > 0.0) {
+            return (cacheTimeSec * 1000.0).toLong().coerceAtLeast(0L)
+        }
+        val cacheDurSec = getDoubleProperty("demuxer-cache-duration") ?: 0.0
+        val posSec = getDoubleProperty("time-pos") ?: 0.0
+        return ((posSec + cacheDurSec) * 1000.0).toLong().coerceAtLeast(0L)
+    }
+
     fun seekToMs(ms: Long) {
         if (released.get()) return
         val secs = (ms.coerceAtLeast(0L) / 1000.0).toString()

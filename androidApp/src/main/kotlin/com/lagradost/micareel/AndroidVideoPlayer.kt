@@ -183,6 +183,47 @@ private fun sortLinksByQualityAndroid(links: List<ExtractorLink>): List<Extracto
     links.distinctBy { it.url }
         .sortedWith(compareByDescending<ExtractorLink> { it.quality }.thenBy { it.name.lowercase() })
 
+private data class AndroidSourceHealth(
+    val ok: Boolean,
+    val latencyMs: Long,
+)
+
+private suspend fun probeAndroidSourceHealth(link: ExtractorLink): AndroidSourceHealth =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        runCatching {
+            val conn = (java.net.URL(link.url).openConnection() as java.net.HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 3500
+                readTimeout = 3500
+                requestMethod = "HEAD"
+                if (link.referer.isNotBlank()) setRequestProperty("Referer", link.referer)
+                link.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                if (getRequestProperty("User-Agent").isNullOrBlank()) {
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
+                }
+            }
+            var code = conn.responseCode
+            conn.disconnect()
+            if (code == 405 || code == 403 || code == 400) {
+                val getConn = (java.net.URL(link.url).openConnection() as java.net.HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 3500
+                    readTimeout = 3500
+                    requestMethod = "GET"
+                    setRequestProperty("Range", "bytes=0-0")
+                    if (link.referer.isNotBlank()) setRequestProperty("Referer", link.referer)
+                    link.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                }
+                code = getConn.responseCode
+                getConn.disconnect()
+            }
+            AndroidSourceHealth(ok = code in 200..399, latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L))
+        }.getOrElse {
+            AndroidSourceHealth(ok = false, latencyMs = -1L)
+        }
+    }
+
 data class Media3TrackOption(
     val group: Tracks.Group,
     val trackIndex: Int,
@@ -228,10 +269,12 @@ fun AndroidInbuiltPlayerScreen(
     var switchingLabel by remember { mutableStateOf("") }
     var playerError by remember { mutableStateOf<String?>(null) }
     var currentTimeMs by remember { mutableLongStateOf(0L) }
+    var bufferedTimeMs by remember { mutableLongStateOf(0L) }
     var lastValidPlaybackPosMs by remember(request, currentEpIndex) { mutableLongStateOf(0L) }
     var totalTimeMs by remember { mutableLongStateOf(0L) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekSliderPos by remember { mutableFloatStateOf(0f) }
+    var bufferedSliderPos by remember { mutableFloatStateOf(0f) }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
@@ -242,10 +285,27 @@ fun AndroidInbuiltPlayerScreen(
     var sleepTimerMinutes by remember { mutableIntStateOf(0) }
     var sleepSecondsLeft by remember { mutableIntStateOf(0) }
     var isHolding2x by remember { mutableStateOf(false) }
-    var subtitleSizeSp by remember { mutableFloatStateOf(18f) }
-    var subtitleYellow by remember { mutableStateOf(false) }
-    var subtitleBgBox by remember { mutableStateOf(false) }
+    val playerPrefs = remember(context) { AndroidNetworkConfig.preferences(context) }
+    var subtitleSizeSp by remember { mutableFloatStateOf(playerPrefs.getFloat("android_sub_size_sp", 18f)) }
+    var subtitleYellow by remember { mutableStateOf(playerPrefs.getBoolean("android_sub_yellow", false)) }
+    var subtitleBgBox by remember { mutableStateOf(playerPrefs.getBoolean("android_sub_bg_box", false)) }
     var subtitleOffsetMs by remember { mutableLongStateOf(0L) }
+    var resumedAtMsBanner by remember { mutableStateOf<Long?>(null) }
+    var resumeBannerShown by remember(request, currentEpIndex) { mutableStateOf(false) }
+
+    LaunchedEffect(subtitleSizeSp, subtitleYellow, subtitleBgBox) {
+        playerPrefs.edit()
+            .putFloat("android_sub_size_sp", subtitleSizeSp)
+            .putBoolean("android_sub_yellow", subtitleYellow)
+            .putBoolean("android_sub_bg_box", subtitleBgBox)
+            .apply()
+    }
+    LaunchedEffect(resumedAtMsBanner) {
+        if (resumedAtMsBanner != null) {
+            delay(6_000)
+            resumedAtMsBanner = null
+        }
+    }
     var activeDialog by remember { mutableStateOf(AndroidPlayerDialog.None) }
     var gestureHudText by remember { mutableStateOf<String?>(null) }
 
@@ -429,6 +489,7 @@ fun AndroidInbuiltPlayerScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                MainActivity.isVideoPlaying = playing
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -475,6 +536,7 @@ fun AndroidInbuiltPlayerScreen(
                     durationMs = dur,
                 )
             }
+            MainActivity.isVideoPlaying = false
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
@@ -544,7 +606,12 @@ fun AndroidInbuiltPlayerScreen(
         val mediaSource = mediaSourceFactory.createMediaSource(mediaItemBuilder.build())
         exoPlayer.setMediaSource(mediaSource)
         exoPlayer.prepare()
-        exoPlayer.seekTo(if (resumeMs > 5_000L) resumeMs else 0L)
+        val seekTarget = if (resumeMs > 5_000L) resumeMs else 0L
+        exoPlayer.seekTo(seekTarget)
+        if (!resumeBannerShown && seekTarget > 10_000L) {
+            resumeBannerShown = true
+            resumedAtMsBanner = seekTarget
+        }
         exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
         exoPlayer.playWhenReady = true
     }
@@ -569,6 +636,11 @@ fun AndroidInbuiltPlayerScreen(
             delay(350)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
             if (dur > 0L) totalTimeMs = dur
+            val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+            bufferedTimeMs = buf
+            if (dur > 0L) {
+                bufferedSliderPos = (buf.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            }
             if (!isSeeking) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 currentTimeMs = pos
@@ -590,18 +662,38 @@ fun AndroidInbuiltPlayerScreen(
         }
     }
 
+    val prefetchedEpisodes = remember(request) {
+        androidx.compose.runtime.mutableStateMapOf<Int, Pair<List<ExtractorLink>, List<SubtitleFile>>>()
+    }
+    val prefetchInFlight = remember(request) { mutableSetOf<Int>() }
+
+    // Smart Next-Episode Pre-Load (NO disk download — just resolves links + subtitles in memory
+    // once current episode reaches 70% or has healthy buffer, so clicking Next plays instantly)
+    LaunchedEffect(currentEpIndex, seekSliderPos, bufferedTimeMs, currentTimeMs, isPlaying) {
+        val src = request.source ?: return@LaunchedEffect
+        val nextIdx = currentEpIndex + 1
+        val nextEp = request.episodes.getOrNull(nextIdx) ?: return@LaunchedEffect
+        if (prefetchedEpisodes.containsKey(nextIdx) || nextIdx in prefetchInFlight) return@LaunchedEffect
+        val bufAheadMs = (bufferedTimeMs - currentTimeMs).coerceAtLeast(0L)
+        val shouldPrefetch = isPlaying && seekSliderPos >= 0.70f && bufAheadMs >= 10_000L
+        if (!shouldPrefetch) return@LaunchedEffect
+        prefetchInFlight.add(nextIdx)
+        scope.launch {
+            runCatching { repository.loadLinks(src, nextEp.data) }
+                .onSuccess { extracted ->
+                    if (extracted.links.isNotEmpty()) {
+                        prefetchedEpisodes[nextIdx] = extracted.links to extracted.subtitles
+                    }
+                }
+            prefetchInFlight.remove(nextIdx)
+        }
+    }
+
     fun switchToEpisode(index: Int) {
         val src = request.source ?: return
         val ep = request.episodes.getOrNull(index) ?: return
         nextEpisodeCountdown = null
         activeDialog = AndroidPlayerDialog.None
-        isBuffering = true
-        isSwitchingEpisode = true
-        switchingLabel = buildString {
-            append("Loading ")
-            ep.season?.let { append("S$it ") }
-            append("E${ep.episode ?: (index + 1)}...")
-        }
         playerError = null
         currentTimeMs = 0L
         lastValidPlaybackPosMs = 0L
@@ -609,6 +701,40 @@ fun AndroidInbuiltPlayerScreen(
         seekSliderPos = 0f
         exoPlayer.stop()
         exoPlayer.seekTo(0L)
+
+        // Instant switch if next episode was already pre-loaded in background!
+        val cached = prefetchedEpisodes[index]
+        if (cached != null && cached.first.isNotEmpty()) {
+            val (links, subs) = cached
+            val first = links.first()
+            isBuffering = true
+            isSwitchingEpisode = false
+            currentEpIndex = index
+            currentTitle = buildString {
+                append(request.seriesName ?: request.title)
+                ep.season?.let { append(" • S$it") }
+                ep.episode?.let { append("E$it") }
+                ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+            }
+            currentLinks = sortLinksByQualityAndroid(links)
+            currentSubtitles = subs
+            activeSubtitle = subs.firstOrNull {
+                val l = it.lang.lowercase()
+                l.contains("english") || Regex("""\b(en|eng)\b""").containsMatchIn(l)
+            } ?: subs.firstOrNull()
+            triedUrls = setOf(first.url)
+            activeLink = first
+            gestureHudText = "⚡ Instant load"
+            return
+        }
+
+        isBuffering = true
+        isSwitchingEpisode = true
+        switchingLabel = buildString {
+            append("Loading ")
+            ep.season?.let { append("S$it ") }
+            append("E${ep.episode ?: (index + 1)}...")
+        }
         scope.launch {
             runCatching { repository.loadLinks(src, ep.data) }
                 .onSuccess { extracted ->
@@ -1281,44 +1407,115 @@ fun AndroidInbuiltPlayerScreen(
                         }
                     }
 
-                    // Bottom seek bar + utility row
+                    // Bottom seek bar + utility row (YouTube / Netflix style with buffered ahead bar & scrub preview)
+                    val bufAheadSec = ((bufferedTimeMs - currentTimeMs) / 1000L).coerceAtLeast(0L)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter),
                     ) {
-                        Slider(
-                            value = seekSliderPos,
-                            onValueChange = { frac ->
-                                isSeeking = true
-                                seekSliderPos = frac
-                                if (totalTimeMs > 0L) {
-                                    currentTimeMs = (totalTimeMs * frac).toLong()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (isSeeking) 52.dp else 32.dp),
+                            contentAlignment = Alignment.BottomCenter,
+                        ) {
+                            if (isSeeking && totalTimeMs > 0L) {
+                                Surface(
+                                    color = Color(0xEE181A22),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(bottom = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "${formatAndroidMs(currentTimeMs)} / ${formatAndroidMs(totalTimeMs)}",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
                                 }
-                            },
-                            onValueChangeFinished = {
-                                if (totalTimeMs > 0L) {
-                                    exoPlayer.seekTo((totalTimeMs * seekSliderPos).toLong())
-                                }
-                                isSeeking = false
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = Color(0x55FFFFFF),
-                            ),
-                        )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(28.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                val trackHeight = if (isSeeking) 6.dp else 4.dp
+                                // Base unloaded track
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(trackHeight)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.White.copy(alpha = 0.24f)),
+                                )
+                                // Buffered ahead track (YouTube / Netflix style)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(bufferedSliderPos.coerceIn(0f, 1f))
+                                        .height(trackHeight)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.White.copy(alpha = 0.55f)),
+                                )
+                                // Played progress track
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(seekSliderPos.coerceIn(0f, 1f))
+                                        .height(trackHeight)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                                Slider(
+                                    value = seekSliderPos,
+                                    onValueChange = { frac ->
+                                        isSeeking = true
+                                        seekSliderPos = frac
+                                        if (totalTimeMs > 0L) {
+                                            currentTimeMs = (totalTimeMs * frac).toLong()
+                                        }
+                                    },
+                                    onValueChangeFinished = {
+                                        if (totalTimeMs > 0L) {
+                                            exoPlayer.seekTo((totalTimeMs * seekSliderPos).toLong())
+                                        }
+                                        isSeeking = false
+                                    },
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = MaterialTheme.colorScheme.primary,
+                                        activeTrackColor = Color.Transparent,
+                                        inactiveTrackColor = Color.Transparent,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(
-                                text = "${formatAndroidMs(currentTimeMs)} / ${formatAndroidMs(totalTimeMs)}",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "${formatAndroidMs(currentTimeMs)} / ${formatAndroidMs(totalTimeMs)}",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                if (bufAheadSec >= 5L && !isBuffering) {
+                                    Text(
+                                        text = "+${bufAheadSec}s",
+                                        color = Color.White.copy(alpha = 0.58f),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (currentEpIndex > 0) {
                                     PlayerChipButton(
@@ -1357,6 +1554,40 @@ fun AndroidInbuiltPlayerScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Resume "Start Over" pill
+        resumedAtMsBanner?.let { resumedMs ->
+            Surface(
+                color = Color(0xE614161F),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .systemBarsPadding()
+                    .padding(start = 18.dp, bottom = 78.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Resumed at ${formatAndroidMs(resumedMs)}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    TextButton(
+                        onClick = {
+                            exoPlayer.seekTo(0L)
+                            currentTimeMs = 0L
+                            lastValidPlaybackPosMs = 0L
+                            resumedAtMsBanner = null
+                        },
+                    ) {
+                        Text("Start Over", color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -1460,6 +1691,16 @@ fun AndroidInbuiltPlayerScreen(
             val srcListState = rememberLazyListState(
                 initialFirstVisibleItemIndex = (activeIdx - 1).coerceAtLeast(0),
             )
+            val healthMap = remember(currentLinks) { androidx.compose.runtime.mutableStateMapOf<String, AndroidSourceHealth>() }
+            LaunchedEffect(sortedLinks) {
+                sortedLinks.forEach { link ->
+                    if (!healthMap.containsKey(link.url)) {
+                        launch {
+                            healthMap[link.url] = probeAndroidSourceHealth(link)
+                        }
+                    }
+                }
+            }
             AlertDialog(
                 onDismissRequest = { activeDialog = AndroidPlayerDialog.None },
                 title = { Text("Select Stream Source (${sortedLinks.size})") },
@@ -1470,6 +1711,18 @@ fun AndroidInbuiltPlayerScreen(
                     ) {
                         itemsIndexed(sortedLinks) { _, link ->
                             val selected = link.url == activeLink.url
+                            val health = healthMap[link.url]
+                            val dotColor = when {
+                                health == null -> Color(0xFF94A3B8)
+                                !health.ok -> Color(0xFFEF4444)
+                                health.latencyMs < 600L -> Color(0xFF22C55E)
+                                else -> Color(0xFFF59E0B)
+                            }
+                            val healthLabel = when {
+                                health == null -> "..."
+                                !health.ok -> "Down"
+                                else -> "${health.latencyMs} ms"
+                            }
                             Surface(
                                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(10.dp),
@@ -1482,10 +1735,34 @@ fun AndroidInbuiltPlayerScreen(
                                     },
                             ) {
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = link.name.ifBlank { link.source },
-                                        style = MaterialTheme.typography.titleSmall,
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = link.name.ifBlank { link.source },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(dotColor),
+                                            )
+                                            Text(
+                                                text = healthLabel,
+                                                color = dotColor,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = buildString {
                                             append(link.source)

@@ -20,8 +20,8 @@ android {
         applicationId = "com.lagradost.micareel"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 20000
+        versionName = "2.0.0"
 
         val localProps = gradleLocalProperties(rootDir, project.providers)
         val fbProjectId = System.getenv("FIREBASE_PROJECT_ID") ?: localProps.getProperty("FIREBASE_PROJECT_ID") ?: ""
@@ -102,6 +102,7 @@ dependencies {
 
     implementation(libs.core.ktx)
     implementation(libs.appcompat)
+    implementation(libs.biometric)
     implementation(libs.activity.compose)
     implementation(libs.bundles.compose)
     implementation(libs.bundles.coil)

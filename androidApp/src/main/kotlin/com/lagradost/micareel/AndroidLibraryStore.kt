@@ -79,8 +79,8 @@ fun WatchHistoryEntry.toSearchResponse(): SearchResponse = AndroidSearchResult(
     posterUrl = posterUrl,
 )
 
-class AndroidLibraryStore(context: Context) {
-    private val file = File(File(context.filesDir, "MicaReel").apply { mkdirs() }, "library.json")
+class AndroidLibraryStore(private val context: Context) {
+    private var file = AndroidProfiles.libraryFileFor(context, AndroidProfiles.getActiveProfile(context).id)
     private val lock = Any()
     private val json = Json {
         ignoreUnknownKeys = true
@@ -89,6 +89,13 @@ class AndroidLibraryStore(context: Context) {
 
     private val _state = MutableStateFlow(loadFromDisk())
     val state: StateFlow<AndroidLibraryState> = _state.asStateFlow()
+
+    fun switchProfile(profileId: String) {
+        synchronized(lock) {
+            file = AndroidProfiles.libraryFileFor(context, profileId)
+            _state.value = loadFromDisk()
+        }
+    }
 
     private fun loadFromDisk(): AndroidLibraryState = synchronized(lock) {
         if (!file.exists()) return AndroidLibraryState()

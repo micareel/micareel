@@ -155,6 +155,47 @@ private fun sortLinksByQualityDesktop(links: List<ExtractorLink>): List<Extracto
     links.distinctBy { it.url }
         .sortedWith(compareByDescending<ExtractorLink> { it.quality }.thenBy { it.name.lowercase() })
 
+private data class DesktopSourceHealth(
+    val ok: Boolean,
+    val latencyMs: Long,
+)
+
+private suspend fun probeDesktopSourceHealth(link: ExtractorLink): DesktopSourceHealth =
+    withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        runCatching {
+            val conn = (java.net.URL(link.url).openConnection() as java.net.HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 3500
+                readTimeout = 3500
+                requestMethod = "HEAD"
+                if (link.referer.isNotBlank()) setRequestProperty("Referer", link.referer)
+                link.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                if (getRequestProperty("User-Agent").isNullOrBlank()) {
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
+                }
+            }
+            var code = conn.responseCode
+            conn.disconnect()
+            if (code == 405 || code == 403 || code == 400) {
+                val getConn = (java.net.URL(link.url).openConnection() as java.net.HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 3500
+                    readTimeout = 3500
+                    requestMethod = "GET"
+                    setRequestProperty("Range", "bytes=0-0")
+                    if (link.referer.isNotBlank()) setRequestProperty("Referer", link.referer)
+                    link.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                }
+                code = getConn.responseCode
+                getConn.disconnect()
+            }
+            DesktopSourceHealth(ok = code in 200..399, latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L))
+        }.getOrElse {
+            DesktopSourceHealth(ok = false, latencyMs = -1L)
+        }
+    }
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun DesktopInbuiltPlayerScreen(
@@ -183,9 +224,11 @@ fun DesktopInbuiltPlayerScreen(
     var playerError by remember { mutableStateOf<String?>(null) }
 
     var currentTimeMs by remember { mutableLongStateOf(0L) }
+    var bufferedTimeMs by remember { mutableLongStateOf(0L) }
     var totalTimeMs by remember { mutableLongStateOf(0L) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekSliderPos by remember { mutableFloatStateOf(0f) }
+    var bufferedSliderPos by remember { mutableFloatStateOf(0f) }
 
     val prefs = remember { FilePreferenceStore() }
     val volumePref = remember { prefs.getInt("desktop_player_volume", 100) }
@@ -365,6 +408,33 @@ fun DesktopInbuiltPlayerScreen(
         videoCanvas.cursor = if (hideCursor) blankCursor else java.awt.Cursor.getDefaultCursor()
     }
 
+    val prefetchedEpisodes = remember(request) {
+        androidx.compose.runtime.mutableStateMapOf<Int, Pair<List<ExtractorLink>, List<SubtitleFile>>>()
+    }
+    val prefetchInFlight = remember(request) { mutableSetOf<Int>() }
+
+    // Smart Next-Episode Pre-Load (NO disk download — resolves next episode links in memory
+    // once current episode reaches 70% with healthy buffer so Next plays instantly)
+    LaunchedEffect(currentEpIndex, seekSliderPos, bufferedTimeMs, currentTimeMs, isPlaying) {
+        val src = request.source ?: return@LaunchedEffect
+        val nextIdx = currentEpIndex + 1
+        val nextEp = request.episodes.getOrNull(nextIdx) ?: return@LaunchedEffect
+        if (prefetchedEpisodes.containsKey(nextIdx) || nextIdx in prefetchInFlight) return@LaunchedEffect
+        val bufAheadMs = (bufferedTimeMs - currentTimeMs).coerceAtLeast(0L)
+        val shouldPrefetch = isPlaying && seekSliderPos >= 0.70f && bufAheadMs >= 10_000L
+        if (!shouldPrefetch) return@LaunchedEffect
+        prefetchInFlight.add(nextIdx)
+        scope.launch {
+            runCatching { repository.loadLinks(src, nextEp.data) }
+                .onSuccess { extracted ->
+                    if (extracted.links.isNotEmpty()) {
+                        prefetchedEpisodes[nextIdx] = extracted.links to extracted.subtitles
+                    }
+                }
+            prefetchInFlight.remove(nextIdx)
+        }
+    }
+
     fun switchToEpisode(index: Int) {
         val ep = request.episodes.getOrNull(index) ?: return
         val src = request.source ?: return
@@ -378,6 +448,31 @@ fun DesktopInbuiltPlayerScreen(
         seekSliderPos = 0f
         lastKnownPlayingPosMs = 0L
         mpvController?.stop()
+
+        // Instant switch if next episode was already pre-loaded in background!
+        val cached = prefetchedEpisodes[index]
+        if (cached != null && cached.first.isNotEmpty()) {
+            val (links, subs) = cached
+            val first = links.first()
+            currentEpIndex = index
+            currentTitle = buildString {
+                append(request.seriesName ?: request.title)
+                ep.season?.let { append(" • S$it") }
+                ep.episode?.let { append("E$it") }
+                ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+            }
+            currentLinks = sortLinksByQualityDesktop(links)
+            currentSubtitles = subs
+            activeSubtitle = subs.firstOrNull {
+                val l = it.lang.lowercase()
+                l.contains("english") || Regex("""\b(en|eng)\b""").containsMatchIn(l)
+            } ?: subs.firstOrNull()
+            triedUrls = setOf(first.url)
+            fallbackNotice = null
+            activeLink = first
+            osdMessage = "⚡ Instant load"
+            return
+        }
 
         scope.launch {
             runCatching { repository.loadLinks(src, ep.data) }
@@ -525,6 +620,11 @@ fun DesktopInbuiltPlayerScreen(
             if (fileLoaded && playerError == null) {
                 val dur = mp.getDurationMs()
                 if (dur > 0L) totalTimeMs = dur
+                val buf = mp.getBufferedMs().coerceAtLeast(0L)
+                bufferedTimeMs = buf
+                if (dur > 0L) {
+                    bufferedSliderPos = (buf.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                }
                 if (!isSeeking) {
                     val pos = mp.getTimeMs()
                     currentTimeMs = pos
@@ -1089,8 +1189,11 @@ fun DesktopInbuiltPlayerScreen(
             isPlaying = isPlaying,
             isBuffering = isBuffering,
             currentTimeMs = currentTimeMs,
+            bufferedTimeMs = bufferedTimeMs,
             totalTimeMs = totalTimeMs,
             seekSliderPos = seekSliderPos,
+            bufferedSliderPos = bufferedSliderPos,
+            isSeeking = isSeeking,
             hasPrevious = hasPrevious,
             hasNext = hasNext,
             volume = volume,
@@ -1100,6 +1203,9 @@ fun DesktopInbuiltPlayerScreen(
             onSeekPreview = { fraction ->
                 isSeeking = true
                 seekSliderPos = fraction
+                if (totalTimeMs > 0L) {
+                    currentTimeMs = (fraction * totalTimeMs).toLong()
+                }
             },
             onSeekCommit = {
                 if (totalTimeMs > 0) {
@@ -1247,6 +1353,16 @@ fun DesktopInbuiltPlayerScreen(
         val srcListState = rememberLazyListState(
             initialFirstVisibleItemIndex = (activeIdx - 1).coerceAtLeast(0),
         )
+        val healthMap = remember(currentLinks) { androidx.compose.runtime.mutableStateMapOf<String, DesktopSourceHealth>() }
+        LaunchedEffect(sortedLinks) {
+            sortedLinks.forEach { link ->
+                if (!healthMap.containsKey(link.url)) {
+                    launch {
+                        healthMap[link.url] = probeDesktopSourceHealth(link)
+                    }
+                }
+            }
+        }
         PlayerModalWindow(
             title = "Switch Stream Source (${sortedLinks.size})",
             onDismiss = { activeDialog = PlayerDialogType.None },
@@ -1258,6 +1374,18 @@ fun DesktopInbuiltPlayerScreen(
             ) {
                 itemsIndexed(sortedLinks) { _, link ->
                     val selected = link.url == activeLink.url && link.name == activeLink.name
+                    val health = healthMap[link.url]
+                    val dotColor = when {
+                        health == null -> Color(0xFF94A3B8)
+                        !health.ok -> Color(0xFFEF4444)
+                        health.latencyMs < 600L -> Color(0xFF22C55E)
+                        else -> Color(0xFFF59E0B)
+                    }
+                    val healthLabel = when {
+                        health == null -> "..."
+                        !health.ok -> "Down"
+                        else -> "${health.latencyMs} ms"
+                    }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainer,
@@ -1284,7 +1412,29 @@ fun DesktopInbuiltPlayerScreen(
                                 val q = Qualities.getStringByInt(link.quality).ifBlank { "${link.quality}p" }
                                 Text("${link.source} • $q • ${link.type.name}", style = MaterialTheme.typography.bodySmall)
                             }
-                            if (selected) Text("Active", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor),
+                                    )
+                                    Text(
+                                        text = healthLabel,
+                                        color = dotColor,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                if (selected) Text("Active", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -1768,8 +1918,11 @@ private fun PlayerBottomBarOverlay(
     isPlaying: Boolean,
     isBuffering: Boolean,
     currentTimeMs: Long,
+    bufferedTimeMs: Long,
     totalTimeMs: Long,
     seekSliderPos: Float,
+    bufferedSliderPos: Float,
+    isSeeking: Boolean,
     hasPrevious: Boolean,
     hasNext: Boolean,
     volume: Int,
@@ -1787,7 +1940,7 @@ private fun PlayerBottomBarOverlay(
     onLock: () -> Unit,
     onToggleFullscreen: () -> Unit,
 ) {
-    val bottomHeightPx = if (isLocked) 48 else 90
+    val bottomHeightPx = if (isLocked) 48 else 104
     FloatingHudJWindow(
         parentWin = parentWin,
         height = bottomHeightPx,
@@ -1806,6 +1959,7 @@ private fun PlayerBottomBarOverlay(
                 PlayerPillButton(label = "🔒 Locked — Click to Unlock (X)", onClick = onUnlock)
             }
         } else {
+            val bufAheadSec = ((bufferedTimeMs - currentTimeMs) / 1000L).coerceAtLeast(0L)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1813,17 +1967,106 @@ private fun PlayerBottomBarOverlay(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Slider(
-                    value = seekSliderPos,
-                    onValueChange = onSeekPreview,
-                    onValueChangeFinished = onSeekCommit,
-                    colors = SliderDefaults.colors(
-                        thumbColor = primaryAccent,
-                        activeTrackColor = primaryAccent,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-                    ),
-                    modifier = Modifier.fillMaxWidth().height(24.dp),
-                )
+                // YouTube / Netflix style seek bar with buffered ahead track & scrub timestamp tooltip
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    if (isSeeking && totalTimeMs > 0L) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xEE181A22))
+                                .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = formatMillis((seekSliderPos * totalTimeMs).toLong()),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .pointerInput(Unit) {
+                                detectDragGestures(
+                                    onDragStart = { offset ->
+                                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        onSeekPreview(frac)
+                                    },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        onSeekPreview(frac)
+                                    },
+                                    onDragEnd = { onSeekCommit() },
+                                    onDragCancel = { onSeekCommit() },
+                                )
+                            }
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        if (ev.type == PointerEventType.Press) {
+                                            val pos = ev.changes.firstOrNull()?.position
+                                            if (pos != null && size.width > 0) {
+                                                val frac = (pos.x / size.width).coerceIn(0f, 1f)
+                                                onSeekPreview(frac)
+                                            }
+                                        } else if (ev.type == PointerEventType.Release && isSeeking) {
+                                            onSeekCommit()
+                                        }
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        val trackHeight = if (isSeeking) 6.dp else 4.dp
+                        // Unloaded base track
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(trackHeight)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White.copy(alpha = 0.22f)),
+                        )
+                        // Buffered / loaded-ahead track (YouTube/Netflix style)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(bufferedSliderPos.coerceIn(0f, 1f))
+                                .height(trackHeight)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White.copy(alpha = 0.50f)),
+                        )
+                        // Played progress track
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(seekSliderPos.coerceIn(0f, 1f))
+                                .height(trackHeight)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(primaryAccent),
+                        )
+                        // Thumb circle
+                        Slider(
+                            value = seekSliderPos,
+                            onValueChange = onSeekPreview,
+                            onValueChangeFinished = onSeekCommit,
+                            colors = SliderDefaults.colors(
+                                thumbColor = primaryAccent,
+                                activeTrackColor = Color.Transparent,
+                                inactiveTrackColor = Color.Transparent,
+                            ),
+                            modifier = Modifier.fillMaxWidth().height(22.dp),
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1837,7 +2080,15 @@ private fun PlayerBottomBarOverlay(
                             text = "${formatMillis(currentTimeMs)} / ${formatMillis(totalTimeMs)}",
                             color = Color.White,
                             style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
                         )
+                        if (bufAheadSec >= 5L && !isBuffering) {
+                            Text(
+                                text = "+${bufAheadSec}s loaded",
+                                color = Color.White.copy(alpha = 0.55f),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
                         if (isBuffering) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),

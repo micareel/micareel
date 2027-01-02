@@ -941,12 +941,25 @@ private fun SourceSelectorBar(
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        val orderedSources = remember(availableSources, selectedSource?.id) {
+            val active = selectedSource?.let { sel -> availableSources.firstOrNull { it.id == sel.id } }
+            if (active != null) {
+                listOf(active) + availableSources.filterNot { it.id == active.id }
+            } else {
+                availableSources
+            }
+        }
+        val sourceRowState = androidx.compose.foundation.lazy.rememberLazyListState()
+        LaunchedEffect(selectedSource?.id) {
+            sourceRowState.animateScrollToItem(0)
+        }
         LazyRow(
+            state = sourceRowState,
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            items(availableSources, key = { it.id }) { source ->
+            items(orderedSources, key = { it.id }) { source ->
                 FilterChip(
                     selected = selectedSource?.id == source.id,
                     onClick = { onSelectSource(source) },
@@ -1056,33 +1069,56 @@ private fun NoSourceSelectedCard(
 ) {
     Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Card(
-            modifier = Modifier.width(520.dp),
-            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.width(540.dp),
+            shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                ) {
+                    Text(
+                        text = if (availableSources.isEmpty()) "⊞" else "⌂",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
                 Text(
-                    text = "Select a Website / Source",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
+                    text = if (availableSources.isEmpty()) "Add Your First Source" else "Select a Website / Source",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Home will only show multimedia from the website/source you select. Pick a source below or download extensions.",
+                    text = if (availableSources.isEmpty()) {
+                        "Install a repository or import a local .cs3 extension to start browsing movies, series, anime & live TV."
+                    } else {
+                        "Pick a source from the bar above or jump straight into your first installed extension below."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    availableSources.firstOrNull()?.let { first ->
-                        WhiteButton(text = "Use ${first.displayName}") {
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val first = availableSources.firstOrNull()
+                    if (first != null) {
+                        WhiteButton(text = "Open ${first.displayName}") {
                             onSelectSource(first)
                         }
-                    }
-                    OutlinedButton(onClick = onOpenExtensions, shape = RoundedCornerShape(8.dp)) {
-                        Text("Open Extensions")
+                        OutlinedButton(onClick = onOpenExtensions, shape = RoundedCornerShape(10.dp)) {
+                            Text("Manage Extensions")
+                        }
+                    } else {
+                        WhiteButton(text = "Open Extensions") {
+                            onOpenExtensions()
+                        }
                     }
                 }
             }
@@ -1121,6 +1157,49 @@ fun DesktopMediaDetailsView(
     var autoLaunchInbuilt by remember(selectedItem.url) { mutableStateOf(true) }
     var streamDialogMode by remember(selectedItem.url) { mutableStateOf(StreamDialogMode.Play) }
     val scope = rememberCoroutineScope()
+
+    fun startInbuiltDownloadDirect(
+        dlTitle: String,
+        dlSeriesTitle: String,
+        dlData: String,
+        dlEpIndex: Int,
+        dlEp: Episode? = null,
+    ) {
+        val isSeries = dlEpIndex >= 0
+        val id = DesktopOfflineDownloadManager.makeId(selectedItem.url, dlEpIndex)
+        DesktopOfflineDownloadManager.enqueue(
+            DesktopDownloadItem(
+                id = id,
+                mediaType = if (isSeries) "series" else "movie",
+                seriesTitle = dlSeriesTitle,
+                seriesUrl = selectedItem.url,
+                title = dlTitle,
+                episodeIndex = dlEpIndex,
+                episodeNumber = dlEp?.episode ?: if (isSeries) dlEpIndex + 1 else null,
+                seasonNumber = dlEp?.season,
+                posterUrl = selectedItem.posterUrl,
+                sourceId = selectedSource.id,
+                sourceDisplayName = selectedSource.displayName,
+                episodeData = dlData,
+                streamUrl = "",
+            ),
+        )
+        DesktopOfflineDownloadManager.launchExtraction {
+            runCatching { repository.loadLinks(selectedSource, dlData) }
+                .onSuccess { extracted ->
+                    val best = extracted.links
+                        .distinctBy { it.url }
+                        .sortedWith(
+                            compareBy<ExtractorLink> { it.isM3u8 || it.isDash }
+                                .thenByDescending { it.quality },
+                        )
+                        .firstOrNull()
+                    if (best != null) {
+                        DesktopOfflineDownloadManager.retryWithLink(id, best)
+                    }
+                }
+        }
+    }
 
     fun fetch() {
         scope.launch {
@@ -1228,6 +1307,7 @@ fun DesktopMediaDetailsView(
             else -> {
                 val loaded = details!!
                 val tvResponse = loaded as? TvSeriesLoadResponse
+                val desktopDownloads by DesktopOfflineDownloadManager.downloads.collectAsState()
                 val seasons = remember(tvResponse) {
                     tvResponse?.episodes
                         ?.map { it.season ?: 1 }
@@ -1416,19 +1496,22 @@ fun DesktopMediaDetailsView(
                                         ) {
                                             Text("👥 Watch Party")
                                         }
+                                        val movieDl = desktopDownloads.firstOrNull {
+                                            it.id == DesktopOfflineDownloadManager.makeId(selectedItem.url, -1)
+                                        }
+                                        val movieDone = movieDl?.status == DesktopDownloadStatus.Completed
                                         OutlinedButton(
                                             onClick = {
-                                                streamDialogMode = StreamDialogMode.Download
-                                                autoLaunchInbuilt = false
-                                                streamTargetTitle = loaded.name
-                                                streamTargetData = loaded.dataUrl
-                                                streamTargetEpisodes = emptyList()
-                                                streamTargetEpisodeIndex = -1
-                                                streamTargetSeriesName = null
+                                                startInbuiltDownloadDirect(
+                                                    dlTitle = loaded.name,
+                                                    dlSeriesTitle = loaded.name,
+                                                    dlData = loaded.dataUrl,
+                                                    dlEpIndex = -1,
+                                                )
                                             },
                                             shape = RoundedCornerShape(8.dp),
                                         ) {
-                                            Text("⬇ Download")
+                                            Text(if (movieDone) "✓ Downloaded" else "⬇ Download")
                                         }
                                         Box {
                                             OutlinedButton(
@@ -1564,11 +1647,47 @@ fun DesktopMediaDetailsView(
                     if (tvResponse != null && seasons.isNotEmpty()) {
                         item(key = "details_episodes_header") {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    text = "Episodes",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                val uniqueToQueue = seasonEpisodes.distinctBy { it.data }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Episodes (${uniqueToQueue.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            uniqueToQueue.forEach { ep ->
+                                                val globalIdx = tvResponse.episodes.indexOfFirst { it.data == ep.data }
+                                                val existing = if (globalIdx >= 0) {
+                                                    desktopDownloads.firstOrNull {
+                                                        it.id == DesktopOfflineDownloadManager.makeId(selectedItem.url, globalIdx)
+                                                    }
+                                                } else null
+                                                if (existing == null || existing.status == DesktopDownloadStatus.Failed) {
+                                                    val epTitle = buildString {
+                                                        ep.season?.let { append("S$it ") }
+                                                        append("E${ep.episode ?: (globalIdx + 1)}")
+                                                        ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                                    }
+                                                    startInbuiltDownloadDirect(
+                                                        dlTitle = epTitle,
+                                                        dlSeriesTitle = loaded.name,
+                                                        dlData = ep.data,
+                                                        dlEpIndex = globalIdx,
+                                                        dlEp = ep,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                    ) {
+                                        Text("⬇ Download All")
+                                    }
+                                }
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items(seasons, key = { it }) { seasonNum ->
                                         FilterChip(
@@ -1585,9 +1704,17 @@ fun DesktopMediaDetailsView(
                             val globalEpIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
                             val epWatched = globalEpIndex >= 0 &&
                                 "${loaded.url}#ep$globalEpIndex" in libraryState.watchedEpisodes
+                            val epDl = if (globalEpIndex >= 0) {
+                                desktopDownloads.firstOrNull {
+                                    it.id == DesktopOfflineDownloadManager.makeId(selectedItem.url, globalEpIndex)
+                                }
+                            } else {
+                                null
+                            }
                             EpisodeRowCard(
                                 episode = ep,
                                 isWatched = epWatched,
+                                downloadStatus = epDl?.status,
                                 onToggleWatched = {
                                     if (globalEpIndex >= 0) {
                                         libraryStore.toggleEpisodeWatched(loaded.url, globalEpIndex)
@@ -1605,7 +1732,7 @@ fun DesktopMediaDetailsView(
                                     streamTargetData = ep.data
                                     streamTargetSeriesName = loaded.name
                                     streamTargetEpisodes = tvResponse.episodes
-                                    streamTargetEpisodeIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
+                                    streamTargetEpisodeIndex = globalEpIndex
                                 },
                                 onPlayWith = {
                                     streamDialogMode = StreamDialogMode.Play
@@ -1619,9 +1746,23 @@ fun DesktopMediaDetailsView(
                                     streamTargetData = ep.data
                                     streamTargetSeriesName = loaded.name
                                     streamTargetEpisodes = tvResponse.episodes
-                                    streamTargetEpisodeIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
+                                    streamTargetEpisodeIndex = globalEpIndex
                                 },
                                 onDownload = {
+                                    val epTitle = buildString {
+                                        ep.season?.let { append("S$it ") }
+                                        append("E${ep.episode ?: (globalEpIndex + 1)}")
+                                        ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                    }
+                                    startInbuiltDownloadDirect(
+                                        dlTitle = epTitle,
+                                        dlSeriesTitle = loaded.name,
+                                        dlData = ep.data,
+                                        dlEpIndex = globalEpIndex,
+                                        dlEp = ep,
+                                    )
+                                },
+                                onDownloadWith = {
                                     streamDialogMode = StreamDialogMode.Download
                                     autoLaunchInbuilt = false
                                     streamTargetTitle = buildString {
@@ -1632,7 +1773,7 @@ fun DesktopMediaDetailsView(
                                     streamTargetData = ep.data
                                     streamTargetSeriesName = loaded.name
                                     streamTargetEpisodes = tvResponse.episodes
-                                    streamTargetEpisodeIndex = tvResponse.episodes.indexOfFirst { it.data == ep.data }
+                                    streamTargetEpisodeIndex = globalEpIndex
                                 },
                             )
                         }
@@ -1678,6 +1819,34 @@ fun DesktopMediaDetailsView(
             repository = repository,
             mode = streamDialogMode,
             autoLaunchInbuilt = autoLaunchInbuilt,
+            onInbuiltDownload = { link ->
+                val epIdx = streamTargetEpisodeIndex
+                val isSeries = epIdx >= 0 && streamTargetEpisodes.isNotEmpty()
+                val epObj = if (isSeries) streamTargetEpisodes.getOrNull(epIdx) else null
+                val headersJson = runCatching {
+                    kotlinx.serialization.json.Json.encodeToString(link.headers)
+                }.getOrDefault("{}")
+                DesktopOfflineDownloadManager.enqueue(
+                    DesktopDownloadItem(
+                        id = DesktopOfflineDownloadManager.makeId(selectedItem.url, epIdx),
+                        mediaType = if (isSeries) "series" else "movie",
+                        seriesTitle = streamTargetSeriesName ?: selectedItem.name,
+                        seriesUrl = selectedItem.url,
+                        title = streamTargetTitle ?: selectedItem.name,
+                        episodeIndex = epIdx,
+                        episodeNumber = epObj?.episode ?: if (isSeries) epIdx + 1 else null,
+                        seasonNumber = epObj?.season,
+                        posterUrl = selectedItem.posterUrl,
+                        sourceId = selectedSource.id,
+                        sourceDisplayName = selectedSource.displayName,
+                        episodeData = activeData,
+                        streamUrl = link.url,
+                        streamName = link.name.ifBlank { link.source },
+                        referer = link.referer,
+                        headersJson = headersJson,
+                    ),
+                )
+            },
             onPlayInbuilt = { req ->
                 val enriched = req.copy(
                     seriesName = streamTargetSeriesName,
@@ -1710,11 +1879,13 @@ private fun StreamPickerDialog(
     repository: DesktopMediaRepository,
     mode: StreamDialogMode,
     autoLaunchInbuilt: Boolean,
+    onInbuiltDownload: (ExtractorLink) -> Unit = {},
     onPlayInbuilt: (InbuiltPlayerRequest) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val players = remember { DesktopPlayerLauncher.detectAvailablePlayers() }
     val downloaders = remember { DesktopDownloadLauncher.detectAvailableDownloaders() }
+    var useInbuiltDownload by remember { mutableStateOf(true) }
     var selectedPlayer by remember { mutableStateOf(players.first()) }
     var selectedDownloader by remember { mutableStateOf(downloaders.first()) }
     var extracted by remember(data) { mutableStateOf<DesktopMediaRepository.ExtractedMediaLinks?>(null) }
@@ -1838,10 +2009,18 @@ private fun StreamPickerDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (mode == StreamDialogMode.Download) {
+                        FilterChip(
+                            selected = useInbuiltDownload,
+                            onClick = { useInbuiltDownload = true },
+                            label = { Text("Inbuilt (Downloads Page)") },
+                        )
                         downloaders.forEach { dl ->
                             FilterChip(
-                                selected = selectedDownloader.type == dl.type,
-                                onClick = { selectedDownloader = dl },
+                                selected = !useInbuiltDownload && selectedDownloader.type == dl.type,
+                                onClick = {
+                                    useInbuiltDownload = false
+                                    selectedDownloader = dl
+                                },
                                 label = { Text(dl.type.displayName) },
                             )
                         }
@@ -1938,19 +2117,24 @@ private fun StreamPickerDialog(
                                     },
                                     onAction = {
                                         if (mode == StreamDialogMode.Download) {
-                                            DesktopDownloadLauncher.launch(
-                                                downloader = selectedDownloader,
-                                                link = link,
-                                                suggestedTitle = title,
-                                            ).onSuccess {
-                                                launchStatus = "Sent to ${selectedDownloader.type.displayName}" +
-                                                    if (DesktopDownloadLauncher.needsProxy(selectedDownloader, link)) {
-                                                        " — keep MicaReel open until it finishes"
-                                                    } else {
-                                                        ""
-                                                    }
-                                            }.onFailure { err ->
-                                                launchStatus = "Download launch failed: ${err.message}"
+                                            if (useInbuiltDownload) {
+                                                onInbuiltDownload(link)
+                                                launchStatus = "Added to Downloads page! Check Downloads tab (Ctrl+5)."
+                                            } else {
+                                                DesktopDownloadLauncher.launch(
+                                                    downloader = selectedDownloader,
+                                                    link = link,
+                                                    suggestedTitle = title,
+                                                ).onSuccess {
+                                                    launchStatus = "Sent to ${selectedDownloader.type.displayName}" +
+                                                        if (DesktopDownloadLauncher.needsProxy(selectedDownloader, link)) {
+                                                            " — keep MicaReel open until it finishes"
+                                                        } else {
+                                                            ""
+                                                        }
+                                                }.onFailure { err ->
+                                                    launchStatus = "Download launch failed: ${err.message}"
+                                                }
                                             }
                                         } else if (selectedPlayer.type == WindowsVideoPlayer.Inbuilt) {
                                             onPlayInbuilt(
@@ -2036,10 +2220,12 @@ private fun StreamLinkCard(
 private fun EpisodeRowCard(
     episode: Episode,
     isWatched: Boolean = false,
+    downloadStatus: DesktopDownloadStatus? = null,
     onToggleWatched: () -> Unit = {},
     onPlay: () -> Unit,
     onPlayWith: () -> Unit,
     onDownload: () -> Unit,
+    onDownloadWith: () -> Unit = onDownload,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Card(
@@ -2108,7 +2294,21 @@ private fun EpisodeRowCard(
                 }
             }
             OutlinedButton(onClick = onDownload, shape = RoundedCornerShape(8.dp)) {
-                Text("⬇")
+                Text(
+                    text = when (downloadStatus) {
+                        DesktopDownloadStatus.Completed -> "✓"
+                        DesktopDownloadStatus.Downloading, DesktopDownloadStatus.Queued -> "…"
+                        DesktopDownloadStatus.Paused -> "❚❚"
+                        DesktopDownloadStatus.Failed -> "!"
+                        null -> "⬇"
+                    },
+                    color = when (downloadStatus) {
+                        DesktopDownloadStatus.Completed -> androidx.compose.ui.graphics.Color(0xFF22C55E)
+                        DesktopDownloadStatus.Failed -> androidx.compose.ui.graphics.Color(0xFFEF4444)
+                        else -> androidx.compose.ui.graphics.Color.Unspecified
+                    },
+                    fontWeight = FontWeight.Bold,
+                )
             }
             WhiteButton(text = "▶ Play", onClick = onPlay)
             Box {
@@ -2141,7 +2341,7 @@ private fun EpisodeRowCard(
                         text = { Text("Download with...") },
                         onClick = {
                             menuExpanded = false
-                            onDownload()
+                            onDownloadWith()
                         },
                     )
                 }

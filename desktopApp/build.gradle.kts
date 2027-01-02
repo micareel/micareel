@@ -100,7 +100,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "MicaReel"
-            packageVersion = "1.0.0"
+            packageVersion = "2.0.0"
             description = "MicaReel — Windows 11 Fluent Media Player"
             vendor = "MicaReel"
             modules(

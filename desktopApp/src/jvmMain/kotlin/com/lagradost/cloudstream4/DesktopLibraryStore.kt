@@ -82,7 +82,7 @@ fun WatchHistoryEntry.toSearchResponse(): SearchResponse = DesktopSearchResult(
  * Persistent Windows store for Bookmarks and Watch History in `%APPDATA%\MicaReel\library.json`.
  */
 class DesktopLibraryStore(
-    private val file: File = File(DesktopRepositoryManager.defaultDataDir(), "library.json"),
+    private var file: File = DesktopProfiles.libraryFileFor(DesktopProfiles.getActiveProfile().id),
 ) {
     private val lock = Any()
     private val json = Json {
@@ -92,6 +92,13 @@ class DesktopLibraryStore(
 
     private val _state = MutableStateFlow(loadFromDisk())
     val state: StateFlow<DesktopLibraryState> = _state.asStateFlow()
+
+    fun switchProfile(profileId: String) {
+        synchronized(lock) {
+            file = DesktopProfiles.libraryFileFor(profileId)
+            _state.value = loadFromDisk()
+        }
+    }
 
     private fun loadFromDisk(): DesktopLibraryState = synchronized(lock) {
         if (!file.exists()) return DesktopLibraryState()

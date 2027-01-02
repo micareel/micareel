@@ -190,6 +190,22 @@ fun DesktopExtensionsScreen(
             ) {
                 Text("+ Local .cs3")
             }
+            val missingVisible = remember(filteredPlugins) {
+                filteredPlugins.filter { it.downloadLocation == null && it.status !is PluginStatus.Downloading }
+            }
+            if (missingVisible.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = {
+                        missingVisible.forEach { plugin ->
+                            viewModel.onAction(ExtensionsAction.DownloadPlugin(plugin.uuid))
+                        }
+                        actionFeedback = "Installing ${missingVisible.size} extension(s)..."
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Install All (${missingVisible.size})")
+                }
+            }
             if (state.derivedRepositoryState.downloadedAndEnabled > 0) {
                 OutlinedButton(
                     onClick = {

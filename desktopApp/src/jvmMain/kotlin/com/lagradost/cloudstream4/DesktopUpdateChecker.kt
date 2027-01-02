@@ -40,7 +40,7 @@ data class AppUpdateInfo(
 )
 
 object DesktopUpdateChecker {
-    const val CURRENT_VERSION = "1.0.0"
+    const val CURRENT_VERSION = "2.0.0"
     private const val LATEST_RELEASE_API = "https://api.github.com/repos/micareel/micareel/releases/latest"
     private const val CHECK_COOLDOWN_MS = 24L * 60L * 60L * 1000L // 24 hours
 

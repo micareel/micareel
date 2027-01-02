@@ -107,6 +107,7 @@ enum class AndroidTab(val label: String, val iconGlyph: String) {
     Home("Home", "⌂"),
     Search("Search", "⌕"),
     Library("Library", "★"),
+    Downloads("Downloads", "⬇"),
     Extensions("Extensions", "⊞"),
 }
 
@@ -151,6 +152,17 @@ fun MicaReelAndroidRoot(
     }
     val mediaRepo = remember(context) { AndroidMediaRepository(context) }
     val libraryStore = remember(context) { AndroidLibraryStore(context) }
+    val downloadManager = remember(context) { AndroidOfflineDownloadManager(context) }
+    var pendingDownloadSourcePick by remember {
+        mutableStateOf<Pair<OfflineDownloadItem, List<ExtractorLink>>?>(null)
+    }
+    var pendingDownloadSwitchTarget by remember { mutableStateOf<OfflineDownloadItem?>(null) }
+    var downloadStatusToast by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(downloadStatusToast) {
+        val msg = downloadStatusToast ?: return@LaunchedEffect
+        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+        downloadStatusToast = null
+    }
     var localBackupStatus by remember { mutableStateOf<String?>(null) }
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -225,14 +237,14 @@ fun MicaReelAndroidRoot(
     }
     val sources = remember(downloadedPlugins) { mediaRepo.availableSources(downloadedPlugins) }
     val appPrefs = remember(context) { AndroidNetworkConfig.preferences(context) }
-    var activeSource by remember { mutableStateOf<AndroidSource>(AndroidSource.Tmdb) }
+    var activeSource by remember { mutableStateOf<AndroidSource?>(null) }
     LaunchedEffect(sources) {
         val savedId = appPrefs.getString("android_last_source_id", null)
         val restored = savedId?.let { id -> sources.firstOrNull { it.id == id } }
         activeSource = when {
             restored != null -> restored
-            sources.any { it.id == activeSource.id } -> activeSource
-            else -> sources.firstOrNull() ?: AndroidSource.Tmdb
+            activeSource != null && sources.any { it.id == activeSource?.id } -> activeSource
+            else -> sources.firstOrNull()
         }
     }
     val selectAndRememberSource: (AndroidSource) -> Unit = { src ->
@@ -246,6 +258,8 @@ fun MicaReelAndroidRoot(
     var showSettings by remember { mutableStateOf(false) }
     var showDonateDialog by remember { mutableStateOf(false) }
     var showJoinPartyDialog by remember { mutableStateOf(false) }
+    var showProfileDialog by remember { mutableStateOf(false) }
+    var activeProfile by remember { mutableStateOf(AndroidProfiles.getActiveProfile(context)) }
     var showAddRepoDialog by remember { mutableStateOf(false) }
     var showOnboardingDialog by remember {
         mutableStateOf(
@@ -253,8 +267,8 @@ fun MicaReelAndroidRoot(
                 repoManager.getRepositories().isEmpty(),
         )
     }
-    val androidPinStored = remember { AndroidNetworkConfig.preferences(context).getString("android_app_pin", "").orEmpty().trim() }
-    var isAndroidUnlocked by remember(androidPinStored) { mutableStateOf(androidPinStored.isEmpty()) }
+    var androidPinStored by remember { mutableStateOf(AndroidNetworkConfig.preferences(context).getString("android_app_pin", "").orEmpty().trim()) }
+    var isAndroidUnlocked by remember { mutableStateOf(androidPinStored.isEmpty()) }
     var startupUpdateBanner by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
 
     LaunchedEffect(Unit) {
@@ -301,6 +315,23 @@ fun MicaReelAndroidRoot(
         extractionJob?.cancel()
         extractionJob = null
         isExtracting = false
+    }
+
+    var lastBackPressMs by remember { mutableStateOf(0L) }
+    val hostAct = context as? android.app.Activity
+    BackHandler(
+        enabled = !isExtracting && activePlayerRequest == null && selectedPreview == null &&
+            !showSettings && !showOnboardingDialog && isAndroidUnlocked &&
+            !showProfileDialog && !showJoinPartyDialog && !showDonateDialog &&
+            !showAddRepoDialog && !showSourcePicker,
+    ) {
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressMs <= 2_000L) {
+            hostAct?.finish()
+        } else {
+            lastBackPressMs = now
+            android.widget.Toast.makeText(context, "Press Back again to exit", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     // Active full-screen player
@@ -365,6 +396,7 @@ fun MicaReelAndroidRoot(
                     liveLinksFlow.value = extracted.links
                 }
             }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) return@onFailure
                 isExtracting = false
                 if (!playerLaunched) {
                     extractionMessage = err.message ?: "Failed to extract streams"
@@ -380,28 +412,99 @@ fun MicaReelAndroidRoot(
                     Text("MicaReel", fontWeight = FontWeight.Bold)
                 },
                 actions = {
-                    if (currentTab == AndroidTab.Home) {
-                        TextButton(onClick = { showJoinPartyDialog = true }) {
-                            Text("Party")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(end = 10.dp),
+                    ) {
+                        if (currentTab == AndroidTab.Home) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.clickable { showJoinPartyDialog = true },
+                            ) {
+                                Text(
+                                    text = "👥 Party",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.clickable { homeRefreshNonce++ },
+                            ) {
+                                Text(
+                                    text = "↻",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
                         }
-                        TextButton(onClick = { homeRefreshNonce++ }) {
-                            Text("↻", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+                        Surface(
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                            color = Color.Transparent,
+                            border = BorderStroke(2.dp, Color.White.copy(alpha = 0.32f)),
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clickable { showProfileDialog = true },
+                        ) {
+                            AndroidProfileAvatarImage(
+                                avatarKey = activeProfile.avatarKey,
+                                size = 36.dp,
+                            )
                         }
-                    }
-                    TextButton(onClick = { showSettings = true }) {
-                        Text("Settings")
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            modifier = Modifier.clickable { showSettings = true },
+                        ) {
+                            Text(
+                                text = "⚙ Settings",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
                     }
                 },
             )
         },
         bottomBar = {
-            NavigationBar {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 4.dp,
+            ) {
                 AndroidTab.entries.forEach { tab ->
+                    val isSelected = currentTab == tab
                     NavigationBarItem(
-                        selected = currentTab == tab,
+                        selected = isSelected,
                         onClick = { currentTab = tab },
-                        icon = { Text(tab.iconGlyph, style = MaterialTheme.typography.titleMedium) },
-                        label = { Text(tab.label) },
+                        icon = {
+                            Text(
+                                text = tab.iconGlyph,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        },
+                        colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                        ),
                     )
                 }
             }
@@ -417,43 +520,99 @@ fun MicaReelAndroidRoot(
                     startupUpdateBanner?.let { info ->
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
                                     text = "Update available: ${info.versionTag}",
                                     style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(onClick = {
-                                    startupUpdateBanner = null
-                                    showSettings = true
-                                }) {
+                                Button(
+                                    onClick = {
+                                        startupUpdateBanner = null
+                                        showSettings = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                ) {
                                     Text("Install")
                                 }
-                                TextButton(onClick = { startupUpdateBanner = null }) {
-                                    Text("✕")
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
+                                    modifier = Modifier.clickable { startupUpdateBanner = null },
+                                ) {
+                                    Text(
+                                        text = "✕",
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    )
                                 }
                             }
                         }
                     }
-                    AndroidHomeScreen(
-                        source = activeSource,
-                        sources = sources,
-                        onSelectSource = selectAndRememberSource,
-                        refreshNonce = homeRefreshNonce,
-                        onRefresh = { homeRefreshNonce++ },
-                        mediaRepo = mediaRepo,
-                        libraryState = libraryState,
-                        onItemClick = { item, src -> selectedPreview = item to src },
-                    )
+                    val currentHomeSource = activeSource
+                    if (currentHomeSource == null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Card(
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(
+                                        text = "No Sources Installed",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "Add a repository or install an extension to browse movies, series, anime & live TV.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Button(onClick = { currentTab = AndroidTab.Extensions }) {
+                                            Text("Open Extensions")
+                                        }
+                                        OutlinedButton(onClick = { showAddRepoDialog = true }) {
+                                            Text("+ Add Repo")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        AndroidHomeScreen(
+                            source = currentHomeSource,
+                            sources = sources,
+                            onSelectSource = selectAndRememberSource,
+                            refreshNonce = homeRefreshNonce,
+                            onRefresh = { homeRefreshNonce++ },
+                            mediaRepo = mediaRepo,
+                            libraryState = libraryState,
+                            onItemClick = { item, src -> selectedPreview = item to src },
+                        )
+                    }
                 }
 
                 AndroidTab.Search -> AndroidSearchScreen(
@@ -468,6 +627,76 @@ fun MicaReelAndroidRoot(
                     onItemClick = { item, src -> selectedPreview = item to src },
                     onRemoveHistory = { url -> libraryStore.removeFromHistory(url) },
                     onClearHistory = { libraryStore.clearHistory() },
+                )
+
+                AndroidTab.Downloads -> AndroidDownloadsScreen(
+                    downloadManager = downloadManager,
+                    onPlayOffline = { dl ->
+                        val f = java.io.File(dl.localPath)
+                        val isCompleteFile = dl.status == OfflineDownloadStatus.Completed && f.exists() && f.length() >= 512_000L
+                        scope.launch {
+                            val localLink = if (isCompleteFile) {
+                                com.lagradost.cloudstream3.utils.newExtractorLink(
+                                    source = "Offline",
+                                    name = dl.title,
+                                    url = android.net.Uri.fromFile(f).toString(),
+                                    type = com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO,
+                                )
+                            } else if (dl.streamUrl.isNotBlank()) {
+                                val parsedHeaders = runCatching {
+                                    kotlinx.serialization.json.Json.decodeFromString<Map<String, String>>(dl.headersJson)
+                                }.getOrDefault(emptyMap())
+                                com.lagradost.cloudstream3.utils.newExtractorLink(
+                                    source = dl.sourceDisplayName.ifBlank { "Stream" },
+                                    name = dl.title,
+                                    url = dl.streamUrl,
+                                    type = if (dl.streamUrl.contains(".m3u8", ignoreCase = true)) {
+                                        com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8
+                                    } else {
+                                        com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO
+                                    },
+                                ) {
+                                    this.referer = dl.referer
+                                    this.headers = parsedHeaders
+                                }
+                            } else {
+                                downloadStatusToast = "Offline file missing — please re-download"
+                                return@launch
+                            }
+                            activePlayerRequest = AndroidPlayerRequest(
+                                title = dl.title,
+                                links = listOf(localLink),
+                                subtitles = emptyList(),
+                                initialLink = localLink,
+                                seriesName = dl.seriesTitle,
+                            )
+                        }
+                    },
+                    onSwitchSourceForDownload = { dl ->
+                        val src = sources.firstOrNull { it.id == dl.sourceId }
+                        if (src == null || dl.episodeData.isBlank()) {
+                            downloadStatusToast = "Source extension not found — install ${dl.sourceDisplayName.ifBlank { "source" }}"
+                        } else {
+                            isExtracting = true
+                            extractionJob?.cancel()
+                            extractionJob = scope.launch {
+                                runCatching { mediaRepo.loadLinks(src, dl.episodeData) }
+                                    .onSuccess { extracted ->
+                                        isExtracting = false
+                                        if (extracted.links.isEmpty()) {
+                                            downloadStatusToast = "No alternate streams found"
+                                        } else {
+                                            pendingDownloadSwitchTarget = dl
+                                            pendingDownloadSourcePick = dl to extracted.links
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        isExtracting = false
+                                        downloadStatusToast = err.message ?: "Failed to load sources"
+                                    }
+                            }
+                        }
+                    },
                 )
 
                 AndroidTab.Extensions -> AndroidExtensionsScreen(
@@ -487,6 +716,7 @@ fun MicaReelAndroidRoot(
             source = src,
             mediaRepo = mediaRepo,
             libraryStore = libraryStore,
+            downloadManager = downloadManager,
             onDismiss = { selectedPreview = null },
             onOpenItem = { nextItem -> selectedPreview = nextItem to src },
             onPlayMovie = { title, data ->
@@ -497,6 +727,235 @@ fun MicaReelAndroidRoot(
             },
             onPlayEpisode = { title, ep, allEps, idx ->
                 launchStreamExtraction(item, src, title, ep.data, allEps, idx)
+            },
+            onDownloadMovie = { title, data ->
+                val id = downloadManager.makeId(item.url, -1)
+                downloadManager.enqueue(
+                    OfflineDownloadItem(
+                        id = id,
+                        mediaType = "movie",
+                        seriesTitle = title,
+                        seriesUrl = item.url,
+                        title = title,
+                        episodeIndex = -1,
+                        posterUrl = item.posterUrl,
+                        sourceId = src.id,
+                        sourceDisplayName = src.displayName,
+                        episodeData = data,
+                    ),
+                )
+                downloadStatusToast = "Downloading — check Downloads tab"
+                scope.launch {
+                    runCatching { mediaRepo.loadLinks(src, data) }
+                        .onSuccess { extracted ->
+                            val best = extracted.links
+                                .distinctBy { it.url }
+                                .sortedWith(
+                                    compareBy<ExtractorLink> { it.isM3u8 || it.isDash }
+                                        .thenByDescending { it.quality },
+                                )
+                                .firstOrNull()
+                            if (best != null) {
+                                downloadManager.retryWithLink(id, best)
+                            }
+                        }
+                }
+            },
+            onDownloadEpisode = { seriesTitle, epTitle, ep, idx ->
+                val id = downloadManager.makeId(item.url, idx)
+                downloadManager.enqueue(
+                    OfflineDownloadItem(
+                        id = id,
+                        mediaType = "series",
+                        seriesTitle = seriesTitle,
+                        seriesUrl = item.url,
+                        title = epTitle,
+                        episodeIndex = idx,
+                        episodeNumber = ep.episode ?: (idx + 1),
+                        seasonNumber = ep.season,
+                        posterUrl = item.posterUrl,
+                        sourceId = src.id,
+                        sourceDisplayName = src.displayName,
+                        episodeData = ep.data,
+                    ),
+                )
+                downloadStatusToast = "Downloading $epTitle — check Downloads tab"
+                downloadManager.launchExtraction {
+                    runCatching { mediaRepo.loadLinks(src, ep.data) }
+                        .onSuccess { extracted ->
+                            val best = extracted.links
+                                .distinctBy { it.url }
+                                .sortedWith(
+                                    compareBy<ExtractorLink> { it.isM3u8 || it.isDash }
+                                        .thenByDescending { it.quality },
+                                )
+                                .firstOrNull()
+                            if (best != null) {
+                                downloadManager.retryWithLink(id, best)
+                            }
+                        }
+                }
+            },
+        )
+    }
+
+    pendingDownloadSourcePick?.let { (entry, links) ->
+        val sortedLinks = remember(links) {
+            links.distinctBy { it.url }
+                .sortedWith(
+                    compareBy<ExtractorLink> { it.isM3u8 || it.isDash }
+                        .thenByDescending { it.quality },
+                )
+        }
+        val dlHealthMap = remember(sortedLinks) {
+            androidx.compose.runtime.mutableStateMapOf<String, Pair<Boolean, Long>>()
+        }
+        LaunchedEffect(sortedLinks) {
+            sortedLinks.forEach { link ->
+                if (!dlHealthMap.containsKey(link.url)) {
+                    launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val start = System.currentTimeMillis()
+                        val res = runCatching {
+                            val c = (java.net.URL(link.url).openConnection() as java.net.HttpURLConnection).apply {
+                                instanceFollowRedirects = true
+                                connectTimeout = 3500
+                                readTimeout = 3500
+                                requestMethod = "HEAD"
+                                if (link.referer.isNotBlank()) setRequestProperty("Referer", link.referer)
+                                link.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                            }
+                            val code = c.responseCode
+                            c.disconnect()
+                            (code in 200..399) to (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                        }.getOrElse { false to -1L }
+                        dlHealthMap[link.url] = res
+                    }
+                }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = {
+                pendingDownloadSourcePick = null
+                pendingDownloadSwitchTarget = null
+            },
+            title = {
+                Text(
+                    if (pendingDownloadSwitchTarget != null) "Switch Download Source (${sortedLinks.size})" else "Choose Download Source (${sortedLinks.size})",
+                )
+            },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(sortedLinks) { link ->
+                        val isDirect = !link.isM3u8 && !link.isDash
+                        val health = dlHealthMap[link.url]
+                        val dotColor = when {
+                            health == null -> Color(0xFF94A3B8)
+                            !health.first -> Color(0xFFEF4444)
+                            health.second < 600L -> Color(0xFF22C55E)
+                            else -> Color(0xFFF59E0B)
+                        }
+                        val healthLabel = when {
+                            health == null -> "..."
+                            !health.first -> "Down"
+                            else -> "${health.second} ms"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val switchTarget = pendingDownloadSwitchTarget
+                                    pendingDownloadSourcePick = null
+                                    pendingDownloadSwitchTarget = null
+                                    if (switchTarget != null) {
+                                        downloadManager.retryWithLink(switchTarget.id, link)
+                                        downloadStatusToast = "Retrying with ${link.name.ifBlank { link.source }}"
+                                    } else {
+                                        val headersJson = runCatching {
+                                            kotlinx.serialization.json.Json.encodeToString(link.headers)
+                                        }.getOrDefault("{}")
+                                        downloadManager.enqueue(
+                                            entry.copy(
+                                                streamUrl = link.url,
+                                                streamName = link.name.ifBlank { link.source },
+                                                referer = link.referer,
+                                                headersJson = headersJson,
+                                            ),
+                                        )
+                                        downloadStatusToast = "Added to Downloads"
+                                    }
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        link.name.ifBlank { link.source },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        buildString {
+                                            append(link.source)
+                                            if (link.quality > 0) append(" • ${link.quality}p")
+                                            append(if (isDirect) " • Direct MP4" else " • HLS/DASH")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                                .background(dotColor),
+                                        )
+                                        Text(
+                                            text = healthLabel,
+                                            color = dotColor,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (isDirect) Color(0x3322C55E) else Color(0x33F59E0B),
+                                    ) {
+                                        Text(
+                                            text = if (isDirect) "MP4" else "HLS",
+                                            color = if (isDirect) Color(0xFF22C55E) else Color(0xFFF59E0B),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDownloadSourcePick = null
+                    pendingDownloadSwitchTarget = null
+                }) { Text("Cancel") }
             },
         )
     }
@@ -608,7 +1067,7 @@ fun MicaReelAndroidRoot(
             text = {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(sources) { src ->
-                        val selected = src.id == activeSource.id
+                        val selected = src.id == activeSource?.id
                         Surface(
                             color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(10.dp),
@@ -633,7 +1092,7 @@ fun MicaReelAndroidRoot(
         )
     }
 
-    // Settings dialog
+    // Full-screen Material 3 Settings Screen
     if (showSettings) {
         var currentDoh by remember { mutableStateOf(AndroidNetworkConfig.currentProvider()) }
         var updateStatus by remember { mutableStateOf<String?>(null) }
@@ -641,43 +1100,144 @@ fun MicaReelAndroidRoot(
         var checkingUpdate by remember { mutableStateOf(false) }
         var downloadingUpdate by remember { mutableStateOf(false) }
         var downloadPct by remember { mutableIntStateOf(0) }
-        AlertDialog(
-            onDismissRequest = { if (!downloadingUpdate) showSettings = false },
-            title = { Text("MicaReel Settings") },
-            text = {
+        BackHandler(enabled = !downloadingUpdate) {
+            showSettings = false
+        }
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        navigationIcon = {
+                            TextButton(
+                                enabled = !downloadingUpdate,
+                                onClick = { showSettings = false },
+                            ) {
+                                Text("← Back", fontWeight = FontWeight.SemiBold)
+                            }
+                        },
+                        title = { Text("Settings", fontWeight = FontWeight.Bold) },
+                        actions = {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                modifier = Modifier.padding(end = 12.dp),
+                            ) {
+                                Text(
+                                    text = "v${BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        },
+                    )
+                },
+            ) { settingsPadding ->
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(settingsPadding)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text("Theme", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CloudStreamThemeMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = themeMode == mode,
-                                onClick = { onThemeModeChange(mode) },
-                                label = { Text(mode.name) },
-                            )
-                        }
-                    }
-
-                    Text("DNS-over-HTTPS (DoH)", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        AndroidDohProvider.entries.forEach { provider ->
-                            FilterChip(
-                                selected = currentDoh == provider,
-                                onClick = {
-                                    currentDoh = provider
-                                    AndroidNetworkConfig.setProvider(provider)
-                                },
-                                label = { Text(provider.label) },
-                            )
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("Appearance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CloudStreamThemeMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = themeMode == mode,
+                                        onClick = { onThemeModeChange(mode) },
+                                        label = { Text(mode.name) },
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    Text("App Updates", style = MaterialTheme.typography.labelLarge)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        var maxConcurrent by remember { mutableIntStateOf(downloadManager.getMaxConcurrent()) }
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("Downloads & Queue", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Choose how many episodes can download at the same time. Extra items wait in queue automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf(1, 2, 3).forEach { count ->
+                                    FilterChip(
+                                        selected = maxConcurrent == count,
+                                        onClick = {
+                                            maxConcurrent = count
+                                            downloadManager.setMaxConcurrent(count)
+                                        },
+                                        label = { Text("$count at a time") },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("Network & DNS-over-HTTPS (DoH)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Use encrypted DNS to bypass ISP blocks on streaming domains.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AndroidDohProvider.entries.forEach { provider ->
+                                    FilterChip(
+                                        selected = currentDoh == provider,
+                                        onClick = {
+                                            currentDoh = provider
+                                            AndroidNetworkConfig.setProvider(provider)
+                                        },
+                                        label = { Text(provider.label) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text("Updates", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text("App Updates", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(
                             enabled = !checkingUpdate && !downloadingUpdate,
@@ -742,7 +1302,8 @@ fun MicaReelAndroidRoot(
                         Text(st, style = MaterialTheme.typography.bodySmall)
                     }
 
-                    Text("Cloud Sync & Account", style = MaterialTheme.typography.labelLarge)
+                    Text("Account & Sync", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text("Cloud Sync & Account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     var fbSession by remember { mutableStateOf(AndroidFirebaseSync.loadSession(context)) }
                     var fbEmail by remember { mutableStateOf("") }
                     var fbPassword by remember { mutableStateOf("") }
@@ -884,7 +1445,8 @@ fun MicaReelAndroidRoot(
                         Text(st, style = MaterialTheme.typography.bodySmall)
                     }
 
-                    Text("Support MicaReel", style = MaterialTheme.typography.labelLarge)
+                    Text("Privacy & Support", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text("Support MicaReel", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     var telemetryOn by remember { mutableStateOf(AndroidTelemetry.isEnabled(context)) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -900,32 +1462,65 @@ fun MicaReelAndroidRoot(
                             },
                         )
                     }
-                    var androidPinInput by remember {
-                        mutableStateOf(AndroidNetworkConfig.preferences(context).getString("android_app_pin", "").orEmpty())
-                    }
+                    var androidPinInput by remember { mutableStateOf(androidPinStored) }
+                    var showAndroidPin by remember { mutableStateOf(false) }
                     var androidPinMsg by remember { mutableStateOf<String?>(null) }
-                    Row(
+                    Text("Security", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text("Security & App Lock", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (androidPinStored.isNotEmpty()) "Enabled (${androidPinStored.length}-digit PIN)" else "Disabled",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (androidPinStored.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = androidPinInput,
+                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { androidPinInput = it; androidPinMsg = null } },
+                        label = { Text("4–6 digit PIN") },
+                        singleLine = true,
+                        visualTransformation = if (showAndroidPin) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                        trailingIcon = {
+                            TextButton(onClick = { showAndroidPin = !showAndroidPin }) {
+                                Text(if (showAndroidPin) "Hide" else "Show")
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedTextField(
-                            value = androidPinInput,
-                            onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) androidPinInput = it },
-                            label = { Text("App Lock PIN") },
-                            placeholder = { Text("Empty = off") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedButton(onClick = {
-                            AndroidNetworkConfig.preferences(context).edit()
-                                .putString("android_app_pin", androidPinInput.trim())
-                                .apply()
-                            androidPinMsg = if (androidPinInput.isBlank()) "PIN disabled" else "PIN saved ✓"
-                        }) { Text("Save") }
+                        Button(onClick = {
+                            val trimmed = androidPinInput.trim()
+                            if (trimmed.length < 4) {
+                                androidPinMsg = "PIN must be at least 4 digits"
+                            } else {
+                                AndroidNetworkConfig.preferences(context).edit()
+                                    .putString("android_app_pin", trimmed)
+                                    .apply()
+                                androidPinStored = trimmed
+                                androidPinMsg = "PIN saved ✓"
+                            }
+                        }) { Text(if (androidPinStored.isNotEmpty()) "Update PIN" else "Enable Lock") }
+                        if (androidPinStored.isNotEmpty()) {
+                            OutlinedButton(onClick = {
+                                showSettings = false
+                                isAndroidUnlocked = false
+                            }) { Text("Lock Now") }
+                            OutlinedButton(onClick = {
+                                AndroidNetworkConfig.preferences(context).edit()
+                                    .remove("android_app_pin")
+                                    .apply()
+                                androidPinStored = ""
+                                androidPinInput = ""
+                                isAndroidUnlocked = true
+                                androidPinMsg = "App Lock disabled"
+                            }) { Text("Disable") }
+                        }
                     }
                     androidPinMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    Text("Local Backup (JSON)", style = MaterialTheme.typography.labelLarge)
+                    Text("Storage & Backup", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text("Local Backup (JSON)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -940,6 +1535,56 @@ fun MicaReelAndroidRoot(
                         ) { Text("Import") }
                     }
                     localBackupStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    var cacheStatus by remember { mutableStateOf<String?>(null) }
+                    var cacheSizeMb by remember {
+                        mutableStateOf(
+                            runCatching {
+                                fun dirSize(f: java.io.File?): Long {
+                                    if (f == null || !f.exists()) return 0L
+                                    if (f.isFile) return f.length()
+                                    return f.listFiles()?.sumOf { dirSize(it) } ?: 0L
+                                }
+                                (dirSize(context.cacheDir) + dirSize(context.externalCacheDir)) / (1024.0 * 1024.0)
+                            }.getOrDefault(0.0),
+                        )
+                    }
+                    Text("Storage & Cache", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = String.format("Cache size: %.1f MB", cacheSizeMb),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(onClick = {
+                            val freed = runCatching {
+                                fun deleteChildren(dir: java.io.File?): Long {
+                                    if (dir == null || !dir.exists()) return 0L
+                                    var bytes = 0L
+                                    dir.listFiles()?.forEach { child ->
+                                        bytes += if (child.isDirectory) {
+                                            val sub = deleteChildren(child)
+                                            child.delete()
+                                            sub
+                                        } else {
+                                            val len = child.length()
+                                            if (child.delete()) len else 0L
+                                        }
+                                    }
+                                    return bytes
+                                }
+                                deleteChildren(context.cacheDir) + deleteChildren(context.externalCacheDir)
+                            }.getOrDefault(0L)
+                            cacheSizeMb = 0.0
+                            cacheStatus = String.format("Cleared %.1f MB cache ✓", freed / (1024.0 * 1024.0))
+                        }) {
+                            Text("Clear Cache")
+                        }
+                    }
+                    cacheStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                     OutlinedButton(
                         onClick = {
                             showSettings = false
@@ -980,22 +1625,50 @@ fun MicaReelAndroidRoot(
                     ) {
                         Text("🎬 Watch Ad to Support")
                     }
+                    Spacer(Modifier.height(24.dp))
                 }
-            },
-            confirmButton = {
-                TextButton(enabled = !downloadingUpdate, onClick = { showSettings = false }) { Text("Done") }
-            },
-        )
+            }
+        }
     }
 
     if (androidPinStored.isNotEmpty() && !isAndroidUnlocked) {
         var enteredPin by remember { mutableStateOf("") }
+        var showEnteredPin by remember { mutableStateOf(false) }
         var pinErr by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text("🔒 Enter MicaReel PIN") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        fun tryUnlockAndroid() {
+            if (enteredPin == androidPinStored) {
+                isAndroidUnlocked = true
+                enteredPin = ""
+                pinErr = false
+            } else {
+                pinErr = true
+                enteredPin = ""
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.Center,
+        ) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 28.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("MicaReel is Locked", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Enter your PIN to unlock",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     OutlinedTextField(
                         value = enteredPin,
                         onValueChange = {
@@ -1004,40 +1677,275 @@ fun MicaReelAndroidRoot(
                                 pinErr = false
                             }
                         },
-                        placeholder = { Text("PIN") },
+                        label = { Text("PIN") },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showEnteredPin) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { tryUnlockAndroid() }),
+                        trailingIcon = {
+                            TextButton(onClick = { showEnteredPin = !showEnteredPin }) {
+                                Text(if (showEnteredPin) "Hide" else "Show")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     if (pinErr) {
-                        Text("Incorrect PIN", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "Incorrect PIN. Please try again.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Button(
+                        onClick = { tryUnlockAndroid() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Unlock") }
+                    val canUseBiometric = remember(context) {
+                        androidx.biometric.BiometricManager.from(context).canAuthenticate(
+                            androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                                androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK,
+                        ) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+                    }
+                    val hostFragmentActivity = context as? androidx.fragment.app.FragmentActivity
+                    if (canUseBiometric && hostFragmentActivity != null) {
+                        OutlinedButton(
+                            onClick = {
+                                val executor = androidx.core.content.ContextCompat.getMainExecutor(context)
+                                val prompt = androidx.biometric.BiometricPrompt(
+                                    hostFragmentActivity,
+                                    executor,
+                                    object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
+                                        override fun onAuthenticationSucceeded(
+                                            result: androidx.biometric.BiometricPrompt.AuthenticationResult,
+                                        ) {
+                                            isAndroidUnlocked = true
+                                            enteredPin = ""
+                                            pinErr = false
+                                        }
+                                    },
+                                )
+                                val info = androidx.biometric.BiometricPrompt.PromptInfo.Builder()
+                                    .setTitle("Unlock MicaReel")
+                                    .setSubtitle("Use fingerprint or face to unlock")
+                                    .setNegativeButtonText("Use PIN")
+                                    .build()
+                                prompt.authenticate(info)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("🔒 Unlock with Fingerprint") }
                     }
                 }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (enteredPin == androidPinStored) {
-                        isAndroidUnlocked = true
-                    } else {
-                        pinErr = true
-                        enteredPin = ""
-                    }
-                }) { Text("Unlock") }
-            },
-        )
+            }
+        }
     }
 
     if (showOnboardingDialog) {
+        var step by remember { mutableIntStateOf(0) }
         var repoUrl by remember { mutableStateOf("") }
         var repoName by remember { mutableStateOf("") }
         var repoBusy by remember { mutableStateOf(false) }
         var repoErr by remember { mutableStateOf<String?>(null) }
+        var repoAddedSuccess by remember { mutableStateOf(false) }
+
+        fun finishOnboarding(openExtensions: Boolean) {
+            AndroidNetworkConfig.preferences(context).edit()
+                .putBoolean("android_onboarding_repo_done", true)
+                .apply()
+            if (openExtensions) currentTab = AndroidTab.Extensions
+            showOnboardingDialog = false
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center,
+        ) {
         AlertDialog(
             onDismissRequest = {},
             title = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Welcome to MicaReel", fontWeight = FontWeight.Bold)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (i in 0..3) {
+                            Box(
+                                modifier = Modifier
+                                    .height(6.dp)
+                                    .width(if (i == step) 22.dp else 8.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (i <= step) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
+                                    ),
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = "Step ${step + 1} of 4",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
-                        "Quick 1-time setup to start watching",
+                        text = when (step) {
+                            0 -> "Welcome to MicaReel"
+                            1 -> "Find a Repository"
+                            2 -> "Add Repository"
+                            else -> "You're All Set!"
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when (step) {
+                        0 -> {
+                            Text(
+                                "Stream movies, series, anime & live TV in one clean player with Cloud Sync and Watch Together.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "Let's finish a quick 1-minute setup to add your first source.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        1 -> {
+                            Text(
+                                "MicaReel does not bundle or link any video sources by default.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    "Search Google for a repository link (repo.json / cloudstreamrepo://) or shortcode and copy it.\n\nTip: You can also tap any .cs3 file directly on your phone to import it.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        }
+                        2 -> {
+                            Text(
+                                "Paste your repository URL or shortcode below:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = repoUrl,
+                                onValueChange = { repoUrl = it; repoErr = null },
+                                label = { Text("Repository URL or shortcode") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = repoName,
+                                onValueChange = { repoName = it },
+                                label = { Text("Name (optional)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            repoErr?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        else -> {
+                            Text(
+                                if (repoAddedSuccess) "Repository added successfully! ✓" else "Setup complete!",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                "Open Extensions to install your favorite plugins, then head to Home or Search to start watching!",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                when (step) {
+                    0, 1 -> Button(onClick = { step++ }) { Text("Next →") }
+                    2 -> Button(
+                        enabled = !repoBusy,
+                        onClick = {
+                            val trimmed = repoUrl.trim()
+                            if (trimmed.isEmpty()) {
+                                repoErr = "Please enter a repository URL or shortcode"
+                            } else {
+                                repoBusy = true
+                                repoErr = null
+                                scope.launch {
+                                    runCatching {
+                                        val (resolvedInfo, _) = repoManager.getPlugins(
+                                            RepositoryInfo(null, repoName.trim().ifBlank { "Repository" }, trimmed, null),
+                                            kotlin.uuid.Uuid.random(),
+                                        )
+                                        repoManager.updateRepositoryInfo(resolvedInfo)
+                                        extensionsVm.onAction(ExtensionsAction.Init)
+                                        repoAddedSuccess = true
+                                        step = 3
+                                    }.onFailure { err ->
+                                        repoErr = err.message ?: "Invalid repository URL or shortcode"
+                                    }
+                                    repoBusy = false
+                                }
+                            }
+                        },
+                    ) { Text(if (repoBusy) "Adding..." else "Add Repository") }
+                    else -> Button(onClick = { finishOnboarding(openExtensions = true) }) { Text("Open Extensions") }
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (step in 1..2) {
+                        TextButton(enabled = !repoBusy, onClick = { step-- }) { Text("← Back") }
+                    }
+                    if (step < 3) {
+                        TextButton(enabled = !repoBusy, onClick = { finishOnboarding(openExtensions = false) }) { Text("Skip") }
+                    }
+                }
+            },
+        )
+        }
+    }
+
+    if (showProfileDialog) {
+        var profilesList by remember { mutableStateOf(AndroidProfiles.listProfiles(context)) }
+        var newProfileName by remember { mutableStateOf("") }
+        var showAddForm by remember { mutableStateOf(false) }
+        var editingAvatarForId by remember { mutableStateOf<String?>(null) }
+        var editProfileName by remember { mutableStateOf("") }
+        var editAvatarKey by remember { mutableStateOf("smile") }
+        var selectedAvatarKey by remember {
+            mutableStateOf(AndroidProfiles.DEFAULT_AVATARS[profilesList.size % AndroidProfiles.DEFAULT_AVATARS.size].key)
+        }
+        AlertDialog(
+            onDismissRequest = { showProfileDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "Who's watching?",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Each profile keeps its own history, watchlist & progress.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1045,116 +1953,276 @@ fun MicaReelAndroidRoot(
             },
             text = {
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    val steps = listOf(
-                        "1" to "Find a repository link (repo.json / cloudstreamrepo://) or shortcode on Google.",
-                        "2" to "Paste the link or shortcode in the box below.",
-                        "3" to "Tap \"Add Repository\" to load plugins automatically.",
-                        "4" to "Open Extensions, install your favorite sources, then go to Home or Search!",
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            steps.forEach { (num, desc) ->
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        profilesList.forEach { profile ->
+                            val isCurrent = profile.id == activeProfile.id
+                            val preset = AndroidProfiles.presetFor(profile.avatarKey)
+                            val avatarColor = Color(preset.colorTop)
+                            Surface(
+                                color = if (isCurrent) {
+                                    avatarColor.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                border = BorderStroke(
+                                    width = if (isCurrent) 1.5.dp else 1.dp,
+                                    color = if (isCurrent) {
+                                        avatarColor.copy(alpha = 0.8f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    },
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        AndroidProfiles.setActiveProfile(context, profile.id)
+                                        activeProfile = profile
+                                        libraryStore.switchProfile(profile.id)
+                                        showProfileDialog = false
+                                    },
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Text(
-                                            text = num,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            AndroidProfileAvatarImage(
+                                                avatarKey = profile.avatarKey,
+                                                size = 48.dp,
+                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = profile.name,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                Text(
+                                                    text = if (isCurrent) "Active profile" else "Tap to switch",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (isCurrent) avatarColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            TextButton(
+                                                onClick = {
+                                                    if (editingAvatarForId == profile.id) {
+                                                        editingAvatarForId = null
+                                                    } else {
+                                                        editingAvatarForId = profile.id
+                                                        editProfileName = profile.name
+                                                        editAvatarKey = profile.avatarKey
+                                                    }
+                                                },
+                                            ) {
+                                                Text(
+                                                    if (editingAvatarForId == profile.id) "Close" else "Edit",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                )
+                                            }
+                                            if (profile.id != AndroidProfiles.DEFAULT_PROFILE_ID) {
+                                                TextButton(
+                                                    onClick = {
+                                                        AndroidProfiles.deleteProfile(context, profile.id)
+                                                        profilesList = AndroidProfiles.listProfiles(context)
+                                                        val fallback = AndroidProfiles.getActiveProfile(context)
+                                                        activeProfile = fallback
+                                                        libraryStore.switchProfile(fallback.id)
+                                                    },
+                                                ) {
+                                                    Text(
+                                                        "Delete",
+                                                        color = MaterialTheme.colorScheme.error,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
-                                    Text(
-                                        text = desc,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
+                                    if (editingAvatarForId == profile.id) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            OutlinedTextField(
+                                                value = editProfileName,
+                                                onValueChange = { editProfileName = it },
+                                                label = { Text("Profile name") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                AndroidProfiles.DEFAULT_AVATARS.forEach { option ->
+                                                    val picked = option.key == editAvatarKey
+                                                    Surface(
+                                                        onClick = { editAvatarKey = option.key },
+                                                        shape = androidx.compose.foundation.shape.CircleShape,
+                                                        color = Color.Transparent,
+                                                        border = if (picked) {
+                                                            BorderStroke(2.5.dp, Color.White)
+                                                        } else {
+                                                            null
+                                                        },
+                                                    ) {
+                                                        AndroidProfileAvatarImage(
+                                                            avatarKey = option.key,
+                                                            size = 38.dp,
+                                                            modifier = Modifier.padding(if (picked) 2.dp else 0.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                TextButton(onClick = { editingAvatarForId = null }) {
+                                                    Text("Cancel")
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                Button(onClick = {
+                                                    if (editProfileName.isNotBlank()) {
+                                                        val updated = AndroidProfiles.updateProfile(
+                                                            context,
+                                                            profile.id,
+                                                            editProfileName,
+                                                            editAvatarKey,
+                                                        )
+                                                        profilesList = AndroidProfiles.listProfiles(context)
+                                                        if (activeProfile.id == profile.id && updated != null) {
+                                                            activeProfile = updated
+                                                        }
+                                                        editingAvatarForId = null
+                                                    }
+                                                }) { Text("Save") }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                    Text(
-                        text = "Tip: You can also tap any .cs3 file in your phone to import it directly.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = repoUrl,
-                        onValueChange = { repoUrl = it; repoErr = null },
-                        label = { Text("Repository URL or shortcode") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = repoName,
-                        onValueChange = { repoName = it },
-                        label = { Text("Name (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    repoErr?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+
+                    if (showAddForm) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    "Create New Profile",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                OutlinedTextField(
+                                    value = newProfileName,
+                                    onValueChange = { newProfileName = it },
+                                    label = { Text("Profile name") },
+                                    placeholder = { Text("e.g. Kids, Guest, Anime...") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    "Choose an avatar",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    AndroidProfiles.DEFAULT_AVATARS.forEach { preset ->
+                                        val isPicked = preset.key == selectedAvatarKey
+                                        Surface(
+                                            onClick = { selectedAvatarKey = preset.key },
+                                            shape = androidx.compose.foundation.shape.CircleShape,
+                                            color = Color.Transparent,
+                                            border = if (isPicked) {
+                                                BorderStroke(2.5.dp, Color.White)
+                                            } else {
+                                                null
+                                            },
+                                        ) {
+                                            AndroidProfileAvatarImage(
+                                                avatarKey = preset.key,
+                                                size = 38.dp,
+                                                modifier = Modifier.padding(if (isPicked) 2.dp else 0.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TextButton(onClick = { showAddForm = false; newProfileName = "" }) {
+                                        Text("Cancel")
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Button(onClick = {
+                                        if (newProfileName.isNotBlank()) {
+                                            val preset = AndroidProfiles.presetFor(selectedAvatarKey)
+                                            val created = AndroidProfiles.addProfile(
+                                                context,
+                                                newProfileName,
+                                                preset.colorTop,
+                                                preset.key,
+                                            )
+                                            newProfileName = ""
+                                            profilesList = AndroidProfiles.listProfiles(context)
+                                            selectedAvatarKey = AndroidProfiles.DEFAULT_AVATARS[profilesList.size % AndroidProfiles.DEFAULT_AVATARS.size].key
+                                            AndroidProfiles.setActiveProfile(context, created.id)
+                                            activeProfile = created
+                                            libraryStore.switchProfile(created.id)
+                                            showAddForm = false
+                                        }
+                                    }) { Text("Create Profile") }
+                                }
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { showAddForm = true },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                        ) {
+                            Text("+  Add New Profile", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             },
             confirmButton = {
-                Button(
-                    enabled = !repoBusy,
-                    onClick = {
-                        val trimmed = repoUrl.trim()
-                        if (trimmed.isEmpty()) {
-                            repoErr = "Please enter a repository URL or shortcode"
-                        } else {
-                            repoBusy = true
-                            repoErr = null
-                            scope.launch {
-                                runCatching {
-                                    val (resolvedInfo, _) = repoManager.getPlugins(
-                                        RepositoryInfo(null, repoName.trim().ifBlank { "Repository" }, trimmed, null),
-                                        kotlin.uuid.Uuid.random(),
-                                    )
-                                    repoManager.updateRepositoryInfo(resolvedInfo)
-                                    extensionsVm.onAction(ExtensionsAction.Init)
-                                    AndroidNetworkConfig.preferences(context).edit()
-                                        .putBoolean("android_onboarding_repo_done", true)
-                                        .apply()
-                                    currentTab = AndroidTab.Extensions
-                                    showOnboardingDialog = false
-                                }.onFailure { err ->
-                                    repoErr = err.message ?: "Invalid repository URL or shortcode"
-                                }
-                                repoBusy = false
-                            }
-                        }
-                    },
-                ) { Text(if (repoBusy) "Adding..." else "Add Repository") }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !repoBusy,
-                    onClick = {
-                        AndroidNetworkConfig.preferences(context).edit()
-                            .putBoolean("android_onboarding_repo_done", true)
-                            .apply()
-                        showOnboardingDialog = false
-                    },
-                ) { Text("Skip") }
+                TextButton(onClick = { showProfileDialog = false }) { Text("Done") }
             },
         )
     }
@@ -1448,11 +2516,19 @@ private fun AndroidHomeScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (sources.size > 1) {
+            val orderedSources = remember(sources, source.id) {
+                listOf(source) + sources.filterNot { it.id == source.id }
+            }
+            val srcRowState = androidx.compose.foundation.lazy.rememberLazyListState()
+            LaunchedEffect(source.id) {
+                srcRowState.animateScrollToItem(0)
+            }
             LazyRow(
+                state = srcRowState,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(sources) { src ->
+                items(orderedSources, key = { it.id }) { src ->
                     FilterChip(
                         selected = src.id == source.id,
                         onClick = { onSelectSource(src) },
@@ -2464,17 +3540,21 @@ private fun AndroidDetailsDialog(
     source: AndroidSource,
     mediaRepo: AndroidMediaRepository,
     libraryStore: AndroidLibraryStore,
+    downloadManager: AndroidOfflineDownloadManager,
     onDismiss: () -> Unit,
     onOpenItem: (SearchResponse) -> Unit,
     onPlayMovie: (title: String, data: String) -> Unit,
     onHostMovieParty: (title: String, data: String) -> Unit = { t, d -> onPlayMovie(t, d) },
     onPlayEpisode: (title: String, ep: Episode, allEps: List<Episode>, index: Int) -> Unit,
+    onDownloadMovie: (title: String, data: String) -> Unit = { _, _ -> },
+    onDownloadEpisode: (seriesTitle: String, epTitle: String, ep: Episode, index: Int) -> Unit = { _, _, _, _ -> },
 ) {
     var details by remember(item, source) { mutableStateOf<LoadResponse?>(null) }
     var detailsError by remember(item, source) { mutableStateOf<String?>(null) }
     var retryNonce by remember(item, source) { mutableIntStateOf(0) }
     var loading by remember(item, source) { mutableStateOf(true) }
     val libState by libraryStore.state.collectAsState()
+    val allDownloads by downloadManager.downloads.collectAsState()
     val inWatchlist = libState.collections["Watchlist"]?.any { it.url == item.url } == true
     val inFavorites = libState.collections["Favorites"]?.any { it.url == item.url } == true
 
@@ -2659,6 +3739,8 @@ private fun AndroidDetailsDialog(
                         }
                         when (loaded) {
                             is MovieLoadResponse -> {
+                                val movieDl = allDownloads.firstOrNull { it.id == downloadManager.makeId(item.url, -1) }
+                                val movieDownloaded = movieDl?.status == OfflineDownloadStatus.Completed
                                 Button(
                                     onClick = { onPlayMovie(loaded.name, loaded.dataUrl) },
                                     modifier = Modifier.weight(1f),
@@ -2666,9 +3748,14 @@ private fun AndroidDetailsDialog(
                                     Text(if (savedTimeLabel != null) "▶ Resume $savedTimeLabel" else "▶ Play Movie")
                                 }
                                 OutlinedButton(
+                                    onClick = { onDownloadMovie(loaded.name, loaded.dataUrl) },
+                                ) {
+                                    Text(if (movieDownloaded) "✓ Saved" else "⬇")
+                                }
+                                OutlinedButton(
                                     onClick = { onHostMovieParty(loaded.name, loaded.dataUrl) },
                                 ) {
-                                    Text("👥 Party")
+                                    Text("👥")
                                 }
                             }
                             is LiveStreamLoadResponse -> {
@@ -2780,11 +3867,43 @@ private fun AndroidDetailsDialog(
                             val eps = loaded.episodes
                             val seasons = eps.mapNotNull { it.season }.distinct().sorted()
                             var selectedSeason by remember(loaded) { mutableStateOf(seasons.firstOrNull()) }
-                            Text(
-                                text = "Episodes (${eps.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            val visibleEps = if (seasons.size > 1 && selectedSeason != null) {
+                                eps.filter { it.season == selectedSeason }
+                            } else {
+                                eps
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Episodes (${visibleEps.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        visibleEps.forEach { ep ->
+                                            val idx = eps.indexOf(ep)
+                                            val existing = allDownloads.firstOrNull {
+                                                it.id == downloadManager.makeId(item.url, idx)
+                                            }
+                                            if (existing == null || existing.status == OfflineDownloadStatus.Failed) {
+                                                val epNum = ep.episode ?: (idx + 1)
+                                                val epTitle = buildString {
+                                                    ep.season?.let { append("S$it ") }
+                                                    append("E$epNum")
+                                                    ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                                }
+                                                onDownloadEpisode(loaded.name, epTitle, ep, idx)
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text("⬇ Download All")
+                                }
+                            }
                             if (seasons.size > 1) {
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items(seasons) { s ->
@@ -2795,11 +3914,6 @@ private fun AndroidDetailsDialog(
                                         )
                                     }
                                 }
-                            }
-                            val visibleEps = if (seasons.size > 1 && selectedSeason != null) {
-                                eps.filter { it.season == selectedSeason }
-                            } else {
-                                eps
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 visibleEps.forEach { ep ->
@@ -2898,6 +4012,44 @@ private fun AndroidDetailsDialog(
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
+                                                }
+                                                val epDl = allDownloads.firstOrNull { it.id == downloadManager.makeId(item.url, idx) }
+                                                val epDownloaded = epDl?.status == OfflineDownloadStatus.Completed
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = when {
+                                                        epDownloaded -> Color(0x3322C55E)
+                                                        epDl?.status == OfflineDownloadStatus.Failed -> Color(0x33EF4444)
+                                                        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clickable {
+                                                            val epTitle = buildString {
+                                                                ep.season?.let { append("S$it ") }
+                                                                append("E$epNum")
+                                                                ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                                            }
+                                                            onDownloadEpisode(loaded.name, epTitle, ep, idx)
+                                                        },
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text(
+                                                            text = when {
+                                                                epDownloaded -> "✓"
+                                                                epDl?.status == OfflineDownloadStatus.Failed -> "!"
+                                                                epDl?.status == OfflineDownloadStatus.Downloading -> "…"
+                                                                else -> "⬇"
+                                                            },
+                                                            color = when {
+                                                                epDownloaded -> Color(0xFF22C55E)
+                                                                epDl?.status == OfflineDownloadStatus.Failed -> Color(0xFFEF4444)
+                                                                else -> MaterialTheme.colorScheme.primary
+                                                            },
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.Bold,
+                                                        )
+                                                    }
                                                 }
                                             }
                                             ep.description?.takeIf { it.isNotBlank() }?.let { desc ->
@@ -3042,6 +4194,43 @@ private fun AndroidDetailsDialog(
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         )
+                                                    }
+                                                    val animeDl = allDownloads.firstOrNull { it.id == downloadManager.makeId(item.url, idx) }
+                                                    val animeDownloaded = animeDl?.status == OfflineDownloadStatus.Completed
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = when {
+                                                            animeDownloaded -> Color(0x3322C55E)
+                                                            animeDl?.status == OfflineDownloadStatus.Failed -> Color(0x33EF4444)
+                                                            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                        },
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .clickable {
+                                                                val epTitle = buildString {
+                                                                    append("E$epNum")
+                                                                    ep.name?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
+                                                                }
+                                                                onDownloadEpisode(loaded.name, epTitle, ep, idx)
+                                                            },
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text(
+                                                                text = when {
+                                                                    animeDownloaded -> "✓"
+                                                                    animeDl?.status == OfflineDownloadStatus.Failed -> "!"
+                                                                    animeDl?.status == OfflineDownloadStatus.Downloading -> "…"
+                                                                    else -> "⬇"
+                                                                },
+                                                                color = when {
+                                                                    animeDownloaded -> Color(0xFF22C55E)
+                                                                    animeDl?.status == OfflineDownloadStatus.Failed -> Color(0xFFEF4444)
+                                                                    else -> MaterialTheme.colorScheme.primary
+                                                                },
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                fontWeight = FontWeight.Bold,
+                                                            )
+                                                        }
                                                     }
                                                     Text(
                                                         text = "▶",

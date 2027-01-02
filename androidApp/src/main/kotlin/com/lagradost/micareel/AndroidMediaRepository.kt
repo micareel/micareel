@@ -140,7 +140,7 @@ class AndroidMediaRepository(private val context: Context) {
                 )
             }
             .distinctBy { it.internalName }
-        return builtIns + installed
+        return installed
     }
 
     suspend fun loadHome(source: AndroidSource, forceRefresh: Boolean = false, page: Int = 1): List<HomePageList> =

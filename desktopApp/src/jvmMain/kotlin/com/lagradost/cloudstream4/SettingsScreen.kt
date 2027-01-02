@@ -26,7 +26,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -62,6 +67,8 @@ internal fun <T> PreferenceData<T>.collectPreferenceState(): T {
 fun DesktopSettingsScreen(
     appSettings: AppSettings,
     onOpenDonateDialog: () -> Unit = {},
+    onLockNow: () -> Unit = {},
+    onOpenSetupGuide: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val selectedThemeName = appSettings.ui.theme.collectPreferenceState()
@@ -82,14 +89,30 @@ fun DesktopSettingsScreen(
     val scope = rememberCoroutineScope()
 
     val settingsPath = remember { FilePreferenceStore.defaultSettingsFile().absolutePath }
+    val categories = remember { listOf("All", "Appearance", "Downloads", "Network", "Security", "Storage", "Support") }
+    var selectedCategory by remember { mutableStateOf("All") }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            categories.forEach { cat ->
+                FilterChip(
+                    selected = selectedCategory == cat,
+                    onClick = { selectedCategory = cat },
+                    label = { Text(cat) },
+                )
+            }
+        }
+
+        if (selectedCategory == "All" || selectedCategory == "Appearance")
         SettingsSectionCard(title = "Appearance & Theme") {
             Text(
                 text = "Theme Mode",
@@ -143,6 +166,7 @@ fun DesktopSettingsScreen(
             }
         }
 
+        if (selectedCategory == "All" || selectedCategory == "Appearance")
         SettingsSectionCard(title = "Behavior & Preferences") {
             SwitchPreferenceWidget(
                 title = "Auto-update Extensions",
@@ -179,41 +203,6 @@ fun DesktopSettingsScreen(
                 checked = telemetryEnabled,
                 onCheckedChanged = { DesktopTelemetry.setEnabled(it) },
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-            val appPinPref = remember { FilePreferenceStore().getString("desktop_app_pin", "") }
-            var pinInput by remember { mutableStateOf(appPinPref.get()) }
-            var pinSavedMsg by remember { mutableStateOf<String?>(null) }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "App Lock / Parental PIN (optional)",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = pinInput,
-                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pinInput = it },
-                    placeholder = { Text("4-digit PIN (leave empty to disable)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(
-                    onClick = {
-                        appPinPref.set(pinInput.trim())
-                        pinSavedMsg = if (pinInput.isBlank()) "App Lock disabled" else "App Lock PIN saved ✓"
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Text("Save PIN")
-                }
-            }
-            pinSavedMsg?.let { msg ->
-                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            }
             Spacer(Modifier.height(10.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -260,6 +249,7 @@ fun DesktopSettingsScreen(
             }
         }
 
+        if (selectedCategory == "All" || selectedCategory == "Network")
         SettingsSectionCard(title = "Network & DNS-over-HTTPS (DoH)") {
             Text(
                 text = "Encrypted DNS for ISP-blocked streaming domains",
@@ -311,6 +301,7 @@ fun DesktopSettingsScreen(
             }
         }
 
+        if (selectedCategory == "All" || selectedCategory == "Downloads")
         SettingsSectionCard(title = "External Download Manager (IDM / FDM / Custom)") {
             val detected = remember(customDownloaderPath) {
                 DesktopDownloadLauncher.detectAvailableDownloaders()
@@ -356,10 +347,112 @@ fun DesktopSettingsScreen(
             }
         }
 
+        if (selectedCategory == "All" || selectedCategory == "Downloads")
+        SettingsSectionCard(title = "Downloads") {
+            var maxConcurrent by remember { mutableStateOf(DesktopOfflineDownloadManager.getMaxConcurrent()) }
+            Text(
+                text = "Max Simultaneous Downloads",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = "Extra episodes stay in queue and start automatically when one finishes.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(1, 2, 3).forEach { count ->
+                    FilterChip(
+                        selected = maxConcurrent == count,
+                        onClick = {
+                            maxConcurrent = count
+                            DesktopOfflineDownloadManager.setMaxConcurrent(count)
+                        },
+                        label = { Text("$count at a time") },
+                    )
+                }
+            }
+        }
+
+        if (selectedCategory == "All" || selectedCategory == "Support")
         SettingsSectionCard(title = "Support & Donate") {
             DonationSettingsContent(onOpenDonateDialog = onOpenDonateDialog)
         }
 
+        if (selectedCategory == "All" || selectedCategory == "Security")
+        SettingsSectionCard(title = "Security & App Lock") {
+            val appPinPref = remember { FilePreferenceStore().getString("desktop_app_pin", "") }
+            val currentPin = appPinPref.collectPreferenceState().trim()
+            var pinInput by remember { mutableStateOf(currentPin) }
+            var showPin by remember { mutableStateOf(false) }
+            var pinStatus by remember { mutableStateOf<String?>(null) }
+            Text(
+                text = if (currentPin.isNotEmpty()) {
+                    "App Lock is Enabled (${currentPin.length}-digit PIN)"
+                } else {
+                    "App Lock is Disabled — set a 4–6 digit PIN to lock MicaReel on launch."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (currentPin.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = pinInput,
+                onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) { pinInput = it; pinStatus = null } },
+                label = { Text("4–6 digit PIN") },
+                singleLine = true,
+                visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    TextButton(onClick = { showPin = !showPin }) {
+                        Text(if (showPin) "Hide" else "Show")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                WhiteButton(text = if (currentPin.isNotEmpty()) "Update PIN" else "Enable Lock") {
+                    val trimmed = pinInput.trim()
+                    if (trimmed.length < 4) {
+                        pinStatus = "PIN must be at least 4 digits"
+                    } else {
+                        appPinPref.set(trimmed)
+                        pinStatus = "App Lock PIN saved ✓"
+                    }
+                }
+                if (currentPin.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = onLockNow,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Lock Now")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            appPinPref.set("")
+                            pinInput = ""
+                            pinStatus = "App Lock disabled"
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Disable")
+                    }
+                }
+            }
+            pinStatus?.let { msg ->
+                Spacer(Modifier.height(6.dp))
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+
+        if (selectedCategory == "All" || selectedCategory == "Storage")
         SettingsSectionCard(title = "Windows Storage") {
             Text(
                 text = "Settings File Location",
@@ -428,6 +521,12 @@ fun DesktopSettingsScreen(
                     shape = RoundedCornerShape(10.dp),
                 ) {
                     Text("Clear Cache")
+                }
+                OutlinedButton(
+                    onClick = onOpenSetupGuide,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Setup Guide")
                 }
                 OutlinedButton(
                     onClick = {

@@ -155,7 +155,7 @@ class DesktopMediaRepository {
                     filePath = plugin.downloadLocation!!,
                 )
             }
-        return listOf(DesktopSource.Tmdb) + pluginSources
+        return pluginSources
     }
 
     fun getCachedHomeRows(sourceId: String): List<HomePageList>? = cachedHomeRows[sourceId]

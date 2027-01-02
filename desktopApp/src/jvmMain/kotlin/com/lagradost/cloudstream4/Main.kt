@@ -53,6 +53,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -95,7 +96,8 @@ enum class DesktopTab(
     Search("Search", "⌕", "Ctrl+2"),
     Extensions("Extensions", "⊞", "Ctrl+3"),
     Library("Library", "★", "Ctrl+4"),
-    Settings("Settings", "⚙", "Ctrl+5"),
+    Downloads("Downloads", "⬇", "Ctrl+5"),
+    Settings("Settings", "⚙", "Ctrl+6"),
 }
 
 fun main(args: Array<String>) {
@@ -247,7 +249,7 @@ fun main(args: Array<String>) {
         var outdatedExtensionsCount by remember { mutableStateOf(0) }
         val appPinPref = remember { FilePreferenceStore().getString("desktop_app_pin", "") }
         val configuredPin = appPinPref.collectPreferenceState().trim()
-        var isAppUnlocked by remember(configuredPin) { mutableStateOf(configuredPin.isEmpty()) }
+        var isAppUnlocked by remember { mutableStateOf(appPinPref.get().trim().isEmpty()) }
         LaunchedEffect(windowState.placement, isPlayerFullscreen) {
             setWindows11FullscreenBorder(
                 window,
@@ -297,6 +299,8 @@ fun main(args: Array<String>) {
         var showDonateDialog by remember { mutableStateOf(false) }
         var isStartupDonatePrompt by remember { mutableStateOf(false) }
         var showJoinPartyDialog by remember { mutableStateOf(false) }
+        var showProfileDialog by remember { mutableStateOf(false) }
+        var activeProfile by remember { mutableStateOf(DesktopProfiles.getActiveProfile()) }
         val onboardingDonePref = remember { FilePreferenceStore().getBoolean("desktop_onboarding_repo_done", false) }
         var showOnboardingDialog by remember { mutableStateOf(!onboardingDonePref.get() && repositoryManager.getRepositories().isEmpty()) }
         LaunchedEffect(Unit) {
@@ -470,6 +474,8 @@ fun main(args: Array<String>) {
                                     DesktopTopHeader(
                                         activeTab = activeTab,
                                         activeThemeMode = resolveThemeMode(themeName),
+                                        activeProfile = activeProfile,
+                                        onOpenProfiles = { showProfileDialog = true },
                                         onOpenParty = { showJoinPartyDialog = true },
                                         onCycleTheme = {
                                             val modes = CloudStreamThemeMode.entries
@@ -548,6 +554,245 @@ fun main(args: Array<String>) {
                                                             selectedMedia = item
                                                         },
                                                     )
+                                                    DesktopTab.Downloads -> {
+                                                        val dlScope = rememberCoroutineScope()
+                                                        var switchTarget by remember { mutableStateOf<DesktopDownloadItem?>(null) }
+                                                        var switchLinks by remember { mutableStateOf<List<com.lagradost.cloudstream3.utils.ExtractorLink>>(emptyList()) }
+                                                        var switchLoading by remember { mutableStateOf(false) }
+                                                        var switchError by remember { mutableStateOf<String?>(null) }
+                                                        var switchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+                                                        DesktopDownloadsScreen(
+                                                            onPlayOffline = { dl ->
+                                                                val f = File(dl.localPath)
+                                                                val isCompleteFile = dl.status == DesktopDownloadStatus.Completed && f.exists() && f.length() >= 512_000L
+                                                                dlScope.launch {
+                                                                    val localLink = if (isCompleteFile) {
+                                                                        com.lagradost.cloudstream3.utils.newExtractorLink(
+                                                                            source = "Offline",
+                                                                            name = dl.title,
+                                                                            url = f.absolutePath,
+                                                                            type = com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO,
+                                                                        )
+                                                                    } else if (dl.streamUrl.isNotBlank()) {
+                                                                        val parsedHeaders = runCatching {
+                                                                            kotlinx.serialization.json.Json.decodeFromString<Map<String, String>>(dl.headersJson)
+                                                                        }.getOrDefault(emptyMap())
+                                                                        com.lagradost.cloudstream3.utils.newExtractorLink(
+                                                                            source = dl.sourceDisplayName.ifBlank { "Stream" },
+                                                                            name = dl.title,
+                                                                            url = dl.streamUrl,
+                                                                            type = if (dl.streamUrl.contains(".m3u8", ignoreCase = true)) {
+                                                                                com.lagradost.cloudstream3.utils.ExtractorLinkType.M3U8
+                                                                            } else {
+                                                                                com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO
+                                                                            },
+                                                                        ) {
+                                                                            this.referer = dl.referer
+                                                                            this.headers = parsedHeaders
+                                                                        }
+                                                                    } else {
+                                                                        return@launch
+                                                                    }
+                                                                    activePlayerRequest = InbuiltPlayerRequest(
+                                                                        title = dl.title,
+                                                                        links = listOf(localLink),
+                                                                        subtitles = emptyList(),
+                                                                        initialLink = localLink,
+                                                                        seriesName = dl.seriesTitle,
+                                                                    )
+                                                                }
+                                                            },
+                                                            onSwitchSourceForDownload = { dl ->
+                                                                val src = availableSources.firstOrNull { it.id == dl.sourceId }
+                                                                if (src == null || dl.episodeData.isBlank()) {
+                                                                    switchError = "Source extension not found — install ${dl.sourceDisplayName.ifBlank { "source" }}"
+                                                                } else {
+                                                                    switchJob?.cancel()
+                                                                    switchTarget = dl
+                                                                    switchLinks = emptyList()
+                                                                    switchError = null
+                                                                    switchLoading = true
+                                                                    switchJob = dlScope.launch {
+                                                                        runCatching { mediaRepository.loadLinks(src, dl.episodeData) }
+                                                                            .onSuccess { extracted ->
+                                                                                switchLoading = false
+                                                                                if (extracted.links.isEmpty()) {
+                                                                                    switchTarget = null
+                                                                                    switchError = "No alternate streams found"
+                                                                                } else {
+                                                                                    switchLinks = extracted.links.distinctBy { it.url }
+                                                                                        .sortedWith(
+                                                                                            compareBy<com.lagradost.cloudstream3.utils.ExtractorLink> { it.isM3u8 || it.isDash }
+                                                                                                .thenByDescending { it.quality },
+                                                                                        )
+                                                                                }
+                                                                            }
+                                                                            .onFailure { err ->
+                                                                                switchLoading = false
+                                                                                if (err !is kotlinx.coroutines.CancellationException) {
+                                                                                    switchTarget = null
+                                                                                    switchError = err.message ?: "Failed to load sources"
+                                                                                }
+                                                                            }
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                        switchError?.let { msg ->
+                                                            AlertDialog(
+                                                                onDismissRequest = { switchError = null },
+                                                                title = { Text("Switch Source") },
+                                                                text = { Text(msg) },
+                                                                confirmButton = {
+                                                                    TextButton(onClick = { switchError = null }) { Text("OK") }
+                                                                },
+                                                            )
+                                                        }
+                                                        val activeSwitch = switchTarget
+                                                        if (activeSwitch != null && switchLoading) {
+                                                            AlertDialog(
+                                                                onDismissRequest = {
+                                                                    switchJob?.cancel()
+                                                                    switchLoading = false
+                                                                    switchTarget = null
+                                                                },
+                                                                title = { Text("Switch Download Source") },
+                                                                text = {
+                                                                    Row(
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                                                    ) {
+                                                                        androidx.compose.material3.CircularProgressIndicator()
+                                                                        Text("Finding available sources & resolutions...")
+                                                                    }
+                                                                },
+                                                                confirmButton = {
+                                                                    TextButton(onClick = {
+                                                                        switchJob?.cancel()
+                                                                        switchLoading = false
+                                                                        switchTarget = null
+                                                                    }) { Text("Cancel") }
+                                                                },
+                                                            )
+                                                        }
+                                                        if (activeSwitch != null && !switchLoading && switchLinks.isNotEmpty()) {
+                                                            val dlHealthMap = remember(switchLinks) {
+                                                                androidx.compose.runtime.mutableStateMapOf<String, Pair<Boolean, Long>>()
+                                                            }
+                                                            LaunchedEffect(switchLinks) {
+                                                                switchLinks.forEach { link ->
+                                                                    if (!dlHealthMap.containsKey(link.url)) {
+                                                                        launch(Dispatchers.IO) {
+                                                                            val start = System.currentTimeMillis()
+                                                                            val res = runCatching {
+                                                                                val c = (java.net.URL(link.url).openConnection() as java.net.HttpURLConnection).apply {
+                                                                                    instanceFollowRedirects = true
+                                                                                    connectTimeout = 3500
+                                                                                    readTimeout = 3500
+                                                                                    requestMethod = "HEAD"
+                                                                                    if (link.referer.isNotBlank()) setRequestProperty("Referer", link.referer)
+                                                                                    link.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                                                                                }
+                                                                                val code = c.responseCode
+                                                                                c.disconnect()
+                                                                                (code in 200..399) to (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                                                                            }.getOrElse { false to -1L }
+                                                                            dlHealthMap[link.url] = res
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            AlertDialog(
+                                                                onDismissRequest = {
+                                                                    switchTarget = null
+                                                                    switchLinks = emptyList()
+                                                                },
+                                                                title = { Text("Switch Download Source (${switchLinks.size})") },
+                                                                text = {
+                                                                    androidx.compose.foundation.lazy.LazyColumn(
+                                                                        modifier = Modifier.fillMaxWidth().height(380.dp),
+                                                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                                    ) {
+                                                                        items(switchLinks.size) { i ->
+                                                                            val link = switchLinks[i]
+                                                                            val isDirect = !link.isM3u8 && !link.isDash
+                                                                            val health = dlHealthMap[link.url]
+                                                                            val dotColor = when {
+                                                                                health == null -> androidx.compose.ui.graphics.Color(0xFF94A3B8)
+                                                                                !health.first -> androidx.compose.ui.graphics.Color(0xFFEF4444)
+                                                                                health.second < 600L -> androidx.compose.ui.graphics.Color(0xFF22C55E)
+                                                                                else -> androidx.compose.ui.graphics.Color(0xFFF59E0B)
+                                                                            }
+                                                                            val healthLabel = when {
+                                                                                health == null -> "..."
+                                                                                !health.first -> "Down"
+                                                                                else -> "${health.second} ms"
+                                                                            }
+                                                                            Surface(
+                                                                                onClick = {
+                                                                                    DesktopOfflineDownloadManager.retryWithLink(activeSwitch.id, link)
+                                                                                    switchTarget = null
+                                                                                    switchLinks = emptyList()
+                                                                                },
+                                                                                shape = RoundedCornerShape(10.dp),
+                                                                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                                                                modifier = Modifier.fillMaxWidth(),
+                                                                            ) {
+                                                                                Row(
+                                                                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                                ) {
+                                                                                    Column(modifier = Modifier.weight(1f)) {
+                                                                                        Text(link.name.ifBlank { link.source }, fontWeight = FontWeight.SemiBold)
+                                                                                        Text(
+                                                                                            "${link.source} • ${if (link.quality > 0) "${link.quality}p • " else ""}${if (isDirect) "Direct MP4" else "HLS/DASH"}",
+                                                                                            style = MaterialTheme.typography.bodySmall,
+                                                                                        )
+                                                                                    }
+                                                                                    Row(
+                                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                                                    ) {
+                                                                                        Row(
+                                                                                            verticalAlignment = Alignment.CenterVertically,
+                                                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                                                        ) {
+                                                                                            Box(
+                                                                                                modifier = Modifier
+                                                                                                    .width(8.dp)
+                                                                                                    .height(8.dp)
+                                                                                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                                                                                    .background(dotColor),
+                                                                                            )
+                                                                                            Text(
+                                                                                                text = healthLabel,
+                                                                                                color = dotColor,
+                                                                                                style = MaterialTheme.typography.labelSmall,
+                                                                                                fontWeight = FontWeight.SemiBold,
+                                                                                            )
+                                                                                        }
+                                                                                        Text(
+                                                                                            text = if (isDirect) "MP4" else "HLS",
+                                                                                            color = if (isDirect) androidx.compose.ui.graphics.Color(0xFF22C55E) else androidx.compose.ui.graphics.Color(0xFFF59E0B),
+                                                                                            fontWeight = FontWeight.Bold,
+                                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                                        )
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                },
+                                                                confirmButton = {
+                                                                    TextButton(onClick = {
+                                                                        switchTarget = null
+                                                                        switchLinks = emptyList()
+                                                                    }) { Text("Cancel") }
+                                                                },
+                                                            )
+                                                        }
+                                                    }
                                                     DesktopTab.Settings -> Column(modifier = Modifier.fillMaxSize()) {
                                                         DesktopFirebaseSyncCard(
                                                             libraryStore = libraryStore,
@@ -560,6 +805,12 @@ fun main(args: Array<String>) {
                                                             onOpenDonateDialog = {
                                                                 isStartupDonatePrompt = false
                                                                 showDonateDialog = true
+                                                            },
+                                                            onLockNow = {
+                                                                if (configuredPin.isNotEmpty()) isAppUnlocked = false
+                                                            },
+                                                            onOpenSetupGuide = {
+                                                                showOnboardingDialog = true
                                                             },
                                                         )
                                                     }
@@ -669,12 +920,46 @@ fun main(args: Array<String>) {
                 }
                 if (configuredPin.isNotEmpty() && !isAppUnlocked) {
                     var enteredPin by remember { mutableStateOf("") }
+                    var showEnteredPin by remember { mutableStateOf(false) }
                     var pinErr by remember { mutableStateOf(false) }
-                    AlertDialog(
-                        onDismissRequest = {},
-                        title = { Text("🔒 Enter MicaReel PIN") },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    fun tryUnlock() {
+                        if (enteredPin == configuredPin) {
+                            isAppUnlocked = true
+                            enteredPin = ""
+                            pinErr = false
+                        } else {
+                            pinErr = true
+                            enteredPin = ""
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                            modifier = Modifier.width(360.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                androidx.compose.foundation.Image(
+                                    painter = rememberMicaReelAppIcon(),
+                                    contentDescription = "MicaReel",
+                                    modifier = Modifier.width(56.dp).height(56.dp).clip(RoundedCornerShape(12.dp)),
+                                )
+                                Text("MicaReel is Locked", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Enter your PIN to unlock the app",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 androidx.compose.material3.OutlinedTextField(
                                     value = enteredPin,
                                     onValueChange = {
@@ -683,154 +968,216 @@ fun main(args: Array<String>) {
                                             pinErr = false
                                         }
                                     },
-                                    placeholder = { Text("PIN") },
+                                    label = { Text("PIN") },
                                     singleLine = true,
-                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                    visualTransformation = if (showEnteredPin) {
+                                        androidx.compose.ui.text.input.VisualTransformation.None
+                                    } else {
+                                        androidx.compose.ui.text.input.PasswordVisualTransformation()
+                                    },
+                                    trailingIcon = {
+                                        TextButton(onClick = { showEnteredPin = !showEnteredPin }) {
+                                            Text(if (showEnteredPin) "Hide" else "Show")
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onPreviewKeyEvent { ev ->
+                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter) {
+                                                tryUnlock()
+                                                true
+                                            } else false
+                                        },
                                 )
                                 if (pinErr) {
-                                    Text("Incorrect PIN", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        "Incorrect PIN. Please try again.",
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
                                 }
+                                WhiteButton(text = "Unlock") { tryUnlock() }
                             }
-                        },
-                        confirmButton = {
-                            WhiteButton(text = "Unlock") {
-                                if (enteredPin == configuredPin) {
-                                    isAppUnlocked = true
-                                } else {
-                                    pinErr = true
-                                    enteredPin = ""
-                                }
-                            }
-                        },
-                    )
+                        }
+                    }
                 }
                 if (showOnboardingDialog) {
                     val onboardScope = rememberCoroutineScope()
+                    var step by remember { mutableStateOf(0) }
                     var repoUrl by remember { mutableStateOf("") }
                     var repoName by remember { mutableStateOf("") }
                     var repoBusy by remember { mutableStateOf(false) }
                     var repoErr by remember { mutableStateOf<String?>(null) }
+                    var repoAddedSuccess by remember { mutableStateOf(false) }
+
+                    fun finishOnboarding(openExtensions: Boolean) {
+                        onboardingDonePref.set(true)
+                        if (openExtensions) activeTab = DesktopTab.Extensions
+                        showOnboardingDialog = false
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(androidx.compose.ui.graphics.Color.Black),
+                        contentAlignment = Alignment.Center,
+                    ) {
                     AlertDialog(
                         onDismissRequest = {},
                         title = {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("Welcome to MicaReel", fontWeight = FontWeight.Bold)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    for (i in 0..3) {
+                                        Box(
+                                            modifier = Modifier
+                                                .height(6.dp)
+                                                .width(if (i == step) 22.dp else 8.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(
+                                                    if (i <= step) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
+                                                ),
+                                        )
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        text = "Step ${step + 1} of 4",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 Text(
-                                    "Quick 1-time setup to start watching",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = when (step) {
+                                        0 -> "Welcome to MicaReel"
+                                        1 -> "Find a Repository"
+                                        2 -> "Add Repository"
+                                        else -> "You're All Set!"
+                                    },
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
                         },
                         text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                val steps = listOf(
-                                    "1" to "Find a repository link (repo.json / cloudstreamrepo://) or shortcode on Google.",
-                                    "2" to "Paste the link or shortcode in the box below.",
-                                    "3" to "Click \"Add Repository\" to load plugins automatically.",
-                                    "4" to "Open Extensions, install your favorite sources, then go to Home or Search!",
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        steps.forEach { (num, desc) ->
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(999.dp),
-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                                                ) {
-                                                    Text(
-                                                        text = num,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                    )
-                                                }
-                                                Text(
-                                                    text = desc,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                )
-                                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                when (step) {
+                                    0 -> {
+                                        Text(
+                                            "Stream movies, series, anime & live TV in one clean player with Cloud Sync and Watch Together.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        Text(
+                                            "Let's finish a quick 1-minute setup to add your first source.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    1 -> {
+                                        Text(
+                                            "MicaReel does not bundle or link any video sources by default.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainer,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                "Search Google for a repository link (repo.json / cloudstreamrepo://) or shortcode and copy it.\n\nTip: You can also double-click any .cs3 file on your PC to import it directly.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                modifier = Modifier.padding(12.dp),
+                                            )
                                         }
                                     }
-                                }
-                                Text(
-                                    text = "Tip: You can also double-click any .cs3 file on your PC to import it directly.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                androidx.compose.material3.OutlinedTextField(
-                                    value = repoUrl,
-                                    onValueChange = { repoUrl = it; repoErr = null },
-                                    label = { Text("Repository URL or shortcode") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                androidx.compose.material3.OutlinedTextField(
-                                    value = repoName,
-                                    onValueChange = { repoName = it },
-                                    label = { Text("Name (optional)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                repoErr?.let {
-                                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                    2 -> {
+                                        Text(
+                                            "Paste your repository URL or shortcode below:",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        androidx.compose.material3.OutlinedTextField(
+                                            value = repoUrl,
+                                            onValueChange = { repoUrl = it; repoErr = null },
+                                            label = { Text("Repository URL or shortcode") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        androidx.compose.material3.OutlinedTextField(
+                                            value = repoName,
+                                            onValueChange = { repoName = it },
+                                            label = { Text("Name (optional)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        repoErr?.let {
+                                            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                    else -> {
+                                        Text(
+                                            if (repoAddedSuccess) "Repository added successfully! ✓" else "Setup complete!",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(
+                                            "Open Extensions to install your favorite plugins, then head to Home or Search to start watching!",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         },
                         confirmButton = {
-                            WhiteButton(text = if (repoBusy) "Adding..." else "Add Repository") {
-                                val trimmed = repoUrl.trim()
-                                if (trimmed.isEmpty()) {
-                                    repoErr = "Please enter a repository URL or shortcode"
-                                } else if (!repoBusy) {
-                                    repoBusy = true
-                                    repoErr = null
-                                    onboardScope.launch {
-                                        runCatching {
-                                            val (resolvedInfo, _) = repositoryManager.getPlugins(
-                                                com.lagradost.cloudstream4.viewmodels.RepositoryInfo(
-                                                    null,
-                                                    repoName.trim().ifBlank { "Repository" },
-                                                    trimmed,
-                                                    null,
-                                                ),
-                                                kotlin.uuid.Uuid.random(),
-                                            )
-                                            repositoryManager.updateRepositoryInfo(resolvedInfo)
-                                            extensionsViewModel.onAction(ExtensionsAction.Init)
-                                            onboardingDonePref.set(true)
-                                            activeTab = DesktopTab.Extensions
-                                            showOnboardingDialog = false
-                                        }.onFailure { err ->
-                                            repoErr = err.message ?: "Invalid repository URL or shortcode"
+                            when (step) {
+                                0, 1 -> WhiteButton(text = "Next →") { step++ }
+                                2 -> WhiteButton(text = if (repoBusy) "Adding..." else "Add Repository") {
+                                    val trimmed = repoUrl.trim()
+                                    if (trimmed.isEmpty()) {
+                                        repoErr = "Please enter a repository URL or shortcode"
+                                    } else if (!repoBusy) {
+                                        repoBusy = true
+                                        repoErr = null
+                                        onboardScope.launch {
+                                            runCatching {
+                                                val (resolvedInfo, _) = repositoryManager.getPlugins(
+                                                    com.lagradost.cloudstream4.viewmodels.RepositoryInfo(
+                                                        null,
+                                                        repoName.trim().ifBlank { "Repository" },
+                                                        trimmed,
+                                                        null,
+                                                    ),
+                                                    kotlin.uuid.Uuid.random(),
+                                                )
+                                                repositoryManager.updateRepositoryInfo(resolvedInfo)
+                                                extensionsViewModel.onAction(ExtensionsAction.Init)
+                                                repoAddedSuccess = true
+                                                step = 3
+                                            }.onFailure { err ->
+                                                repoErr = err.message ?: "Invalid repository URL or shortcode"
+                                            }
+                                            repoBusy = false
                                         }
-                                        repoBusy = false
                                     }
                                 }
+                                else -> WhiteButton(text = "Open Extensions") { finishOnboarding(openExtensions = true) }
                             }
                         },
                         dismissButton = {
-                            TextButton(
-                                enabled = !repoBusy,
-                                onClick = {
-                                    onboardingDonePref.set(true)
-                                    showOnboardingDialog = false
-                                },
-                            ) { Text("Skip") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (step in 1..2) {
+                                    TextButton(enabled = !repoBusy, onClick = { step-- }) { Text("← Back") }
+                                }
+                                if (step < 3) {
+                                    TextButton(enabled = !repoBusy, onClick = { finishOnboarding(openExtensions = false) }) { Text("Skip") }
+                                }
+                            }
                         },
                     )
+                    }
                 }
                 if (showJoinPartyDialog) {
                     val partyScope = rememberCoroutineScope()
@@ -906,6 +1253,332 @@ fun main(args: Array<String>) {
                         },
                     )
                 }
+                if (showProfileDialog) {
+                    var profilesList by remember { mutableStateOf(DesktopProfiles.listProfiles()) }
+                    var newProfileName by remember { mutableStateOf("") }
+                    var showAddForm by remember { mutableStateOf(false) }
+                    var editingAvatarForId by remember { mutableStateOf<String?>(null) }
+                    var editProfileName by remember { mutableStateOf("") }
+                    var editAvatarKey by remember { mutableStateOf("smile") }
+                    var selectedAvatarKey by remember {
+                        mutableStateOf(DesktopProfiles.DEFAULT_AVATARS[profilesList.size % DesktopProfiles.DEFAULT_AVATARS.size].key)
+                    }
+                    AlertDialog(
+                        onDismissRequest = { showProfileDialog = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(22.dp),
+                        title = {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "Who's watching?",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "Each profile has its own history, watchlist & progress.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        text = {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    profilesList.forEach { profile ->
+                                        val isCurrent = profile.id == activeProfile.id
+                                        val preset = DesktopProfiles.presetFor(profile.avatarKey)
+                                        val avatarColor = androidx.compose.ui.graphics.Color(preset.colorTop)
+                                        Surface(
+                                            onClick = {
+                                                DesktopProfiles.setActiveProfile(profile.id)
+                                                activeProfile = profile
+                                                libraryStore.switchProfile(profile.id)
+                                                showProfileDialog = false
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = if (isCurrent) {
+                                                avatarColor.copy(alpha = 0.14f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainer
+                                            },
+                                            border = BorderStroke(
+                                                width = if (isCurrent) 1.5.dp else 1.dp,
+                                                color = if (isCurrent) {
+                                                    avatarColor.copy(alpha = 0.75f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                                },
+                                            ),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                                        modifier = Modifier.weight(1f),
+                                                    ) {
+                                                        ProfileAvatarImage(
+                                                            avatarKey = profile.avatarKey,
+                                                            size = 48.dp,
+                                                        )
+                                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Text(
+                                                                text = profile.name,
+                                                                style = MaterialTheme.typography.titleMedium,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                            )
+                                                            Text(
+                                                                text = if (isCurrent) "Active profile" else "Tap to switch",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = if (isCurrent) avatarColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                        }
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        TextButton(
+                                                            onClick = {
+                                                                if (editingAvatarForId == profile.id) {
+                                                                    editingAvatarForId = null
+                                                                } else {
+                                                                    editingAvatarForId = profile.id
+                                                                    editProfileName = profile.name
+                                                                    editAvatarKey = profile.avatarKey
+                                                                }
+                                                            },
+                                                        ) {
+                                                            Text(
+                                                                if (editingAvatarForId == profile.id) "Close" else "Edit",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                            )
+                                                        }
+                                                        if (isCurrent) {
+                                                            Surface(
+                                                                shape = RoundedCornerShape(999.dp),
+                                                                color = avatarColor.copy(alpha = 0.22f),
+                                                            ) {
+                                                                Text(
+                                                                    "Active",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = avatarColor,
+                                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                        if (profile.id != DesktopProfiles.DEFAULT_PROFILE_ID) {
+                                                            TextButton(
+                                                                onClick = {
+                                                                    DesktopProfiles.deleteProfile(profile.id)
+                                                                    profilesList = DesktopProfiles.listProfiles()
+                                                                    val fallback = DesktopProfiles.getActiveProfile()
+                                                                    activeProfile = fallback
+                                                                    libraryStore.switchProfile(fallback.id)
+                                                                },
+                                                            ) {
+                                                                Text(
+                                                                    "Delete",
+                                                                    color = MaterialTheme.colorScheme.error,
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (editingAvatarForId == profile.id) {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                        androidx.compose.material3.OutlinedTextField(
+                                                            value = editProfileName,
+                                                            onValueChange = { editProfileName = it },
+                                                            label = { Text("Profile name") },
+                                                            singleLine = true,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                        )
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            DesktopProfiles.DEFAULT_AVATARS.forEach { option ->
+                                                                val picked = option.key == editAvatarKey
+                                                                Surface(
+                                                                    onClick = { editAvatarKey = option.key },
+                                                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                                                    color = androidx.compose.ui.graphics.Color.Transparent,
+                                                                    border = if (picked) {
+                                                                        BorderStroke(2.5.dp, androidx.compose.ui.graphics.Color.White)
+                                                                    } else {
+                                                                        null
+                                                                    },
+                                                                ) {
+                                                                    ProfileAvatarImage(
+                                                                        avatarKey = option.key,
+                                                                        size = 34.dp,
+                                                                        modifier = Modifier.padding(if (picked) 2.dp else 0.dp),
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.End,
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            TextButton(onClick = { editingAvatarForId = null }) {
+                                                                Text("Cancel")
+                                                            }
+                                                            Spacer(Modifier.width(8.dp))
+                                                            WhiteButton(text = "Save") {
+                                                                if (editProfileName.isNotBlank()) {
+                                                                    val updated = DesktopProfiles.updateProfile(
+                                                                        profile.id,
+                                                                        editProfileName,
+                                                                        editAvatarKey,
+                                                                    )
+                                                                    profilesList = DesktopProfiles.listProfiles()
+                                                                    if (activeProfile.id == profile.id && updated != null) {
+                                                                        activeProfile = updated
+                                                                    }
+                                                                    editingAvatarForId = null
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (showAddForm) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            Text(
+                                                "Create New Profile",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            androidx.compose.material3.OutlinedTextField(
+                                                value = newProfileName,
+                                                onValueChange = { newProfileName = it },
+                                                label = { Text("Profile name") },
+                                                placeholder = { Text("e.g. Kids, Guest, Anime...") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                            Text(
+                                                "Choose an avatar",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                DesktopProfiles.DEFAULT_AVATARS.forEach { preset ->
+                                                    val isPicked = preset.key == selectedAvatarKey
+                                                    Surface(
+                                                        onClick = { selectedAvatarKey = preset.key },
+                                                        shape = androidx.compose.foundation.shape.CircleShape,
+                                                        color = androidx.compose.ui.graphics.Color.Transparent,
+                                                        border = if (isPicked) {
+                                                            BorderStroke(2.5.dp, androidx.compose.ui.graphics.Color.White)
+                                                        } else {
+                                                            null
+                                                        },
+                                                    ) {
+                                                        ProfileAvatarImage(
+                                                            avatarKey = preset.key,
+                                                            size = 34.dp,
+                                                            modifier = Modifier.padding(if (isPicked) 2.dp else 0.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                TextButton(onClick = { showAddForm = false; newProfileName = "" }) {
+                                                    Text("Cancel")
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                WhiteButton(text = "Create Profile") {
+                                                    if (newProfileName.isNotBlank()) {
+                                                        val preset = DesktopProfiles.presetFor(selectedAvatarKey)
+                                                        val created = DesktopProfiles.addProfile(
+                                                            newProfileName,
+                                                            preset.colorTop,
+                                                            preset.key,
+                                                        )
+                                                        newProfileName = ""
+                                                        profilesList = DesktopProfiles.listProfiles()
+                                                        selectedAvatarKey = DesktopProfiles.DEFAULT_AVATARS[profilesList.size % DesktopProfiles.DEFAULT_AVATARS.size].key
+                                                        DesktopProfiles.setActiveProfile(created.id)
+                                                        activeProfile = created
+                                                        libraryStore.switchProfile(created.id)
+                                                        showAddForm = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        onClick = { showAddForm = true },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                        ) {
+                                            Text(
+                                                text = "+  Add New Profile",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showProfileDialog = false }) { Text("Done") }
+                        },
+                    )
+                }
                 if (showDonateDialog) {
                     DonateDialog(
                         onDismiss = {
@@ -933,6 +1606,8 @@ fun main(args: Array<String>) {
 private fun DesktopTopHeader(
     activeTab: DesktopTab,
     activeThemeMode: CloudStreamThemeMode,
+    activeProfile: UserProfile,
+    onOpenProfiles: () -> Unit = {},
     onOpenParty: () -> Unit = {},
     onCycleTheme: () -> Unit,
 ) {
@@ -990,12 +1665,43 @@ private fun DesktopTopHeader(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+                onClick = onOpenProfiles,
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color(activeProfile.colorHex).copy(alpha = 0.55f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ProfileAvatarImage(
+                        avatarKey = activeProfile.avatarKey,
+                        size = 26.dp,
+                    )
+                    Text(
+                        activeProfile.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            Surface(
                 onClick = onOpenParty,
                 shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
             ) {
-                Text("👥 Party", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = "👥 Party",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
             }
             Surface(
                 onClick = onCycleTheme,
