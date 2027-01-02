@@ -44,7 +44,7 @@ jobs:
           } elseif ($manual -ne "") {
             $ver = $manual.TrimStart('v', 'V')
           } else {
-            $ver = "1.0.0"
+            $ver = "2.0.0"
             try {
               $headers = @{
                 Authorization = "Bearer $env:GH_TOKEN"
@@ -53,11 +53,17 @@ jobs:
               $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases/latest" -Headers $headers
               $tag = ($latest.tag_name -replace '^[vV]', '').Trim()
               if ($tag -match '^(\d+)\.(\d+)\.(\d+)$') {
-                $nextPatch = [int]$Matches[3] + 1
-                $ver = "$($Matches[1]).$($Matches[2]).$nextPatch"
+                $maj = [int]$Matches[1]
+                $min = [int]$Matches[2]
+                $pat = [int]$Matches[3]
+                if ($maj -lt 2) {
+                  $ver = "2.0.0"
+                } else {
+                  $ver = "$maj.$min.$($pat + 1)"
+                }
               }
             } catch {
-              $ver = "1.0.1"
+              $ver = "2.0.0"
             }
           }
 
