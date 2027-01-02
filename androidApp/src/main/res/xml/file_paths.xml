@@ -3,4 +3,10 @@
     <cache-path
         name="updates"
         path="updates/" />
+    <external-files-path
+        name="downloads"
+        path="MicaReelDownloads/" />
+    <files-path
+        name="internal_downloads"
+        path="MicaReelDownloads/" />
 </paths>

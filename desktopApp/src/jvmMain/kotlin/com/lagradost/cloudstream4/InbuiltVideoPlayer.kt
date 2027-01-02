@@ -779,7 +779,14 @@ fun DesktopInbuiltPlayerScreen(
         totalTimeMs = 0L
         seekSliderPos = 0f
 
+        val isLocalFile = activeLink.source.equals("Offline", ignoreCase = true) ||
+            activeLink.url.startsWith("file:", ignoreCase = true) ||
+            (!activeLink.url.startsWith("http://", ignoreCase = true) &&
+                !activeLink.url.startsWith("https://", ignoreCase = true) &&
+                runCatching { File(activeLink.url).exists() }.getOrDefault(false))
+
         val streamUrl = if (
+            isLocalFile ||
             activeLink.isDash ||
             (activeLink.isM3u8 && activeLink.referer.isBlank() && activeLink.headers.isEmpty())
         ) {

@@ -423,10 +423,34 @@ private fun DownloadEntryRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (isDone) {
+                    val shareCtx = androidx.compose.ui.platform.LocalContext.current
                     Button(
                         onClick = { onPlayOffline(item) },
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     ) { Text("▶ Play Offline") }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val file = File(item.localPath)
+                                val uri = androidx.core.content.FileProvider.getUriForFile(
+                                    shareCtx,
+                                    "${shareCtx.packageName}.fileprovider",
+                                    file,
+                                )
+                                val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = if (file.extension.equals("ts", ignoreCase = true)) "video/mp2t" else "video/mp4"
+                                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                shareCtx.startActivity(
+                                    android.content.Intent.createChooser(sendIntent, "Share ${item.title}").apply {
+                                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    },
+                                )
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) { Text("Share") }
                 } else if (item.streamUrl.isNotBlank()) {
                     OutlinedButton(
                         onClick = { onPlayOffline(item) },

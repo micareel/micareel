@@ -572,7 +572,9 @@ fun main(args: Array<String>) {
                                                                             name = dl.title,
                                                                             url = f.absolutePath,
                                                                             type = com.lagradost.cloudstream3.utils.ExtractorLinkType.VIDEO,
-                                                                        )
+                                                                        ) {
+                                                                            this.quality = if (dl.quality > 0) dl.quality else 0
+                                                                        }
                                                                     } else if (dl.streamUrl.isNotBlank()) {
                                                                         val parsedHeaders = runCatching {
                                                                             kotlinx.serialization.json.Json.decodeFromString<Map<String, String>>(dl.headersJson)

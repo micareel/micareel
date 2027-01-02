@@ -151,6 +151,15 @@ fun DesktopDownloadsScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                         )
                     }
+                    OutlinedButton(onClick = {
+                        runCatching {
+                            if (java.awt.Desktop.isDesktopSupported()) {
+                                java.awt.Desktop.getDesktop().open(DesktopOfflineDownloadManager.downloadsDir)
+                            }
+                        }
+                    }) {
+                        Text("📁 Open Folder")
+                    }
                 }
             }
         }
@@ -400,6 +409,17 @@ private fun DesktopDownloadEntryRow(
                 ) {
                     if (isDone) {
                         WhiteButton(text = "▶ Play Offline") { onPlayOffline(item) }
+                        OutlinedButton(onClick = {
+                            runCatching {
+                                val f = File(item.localPath)
+                                val folder = f.parentFile ?: DesktopOfflineDownloadManager.downloadsDir
+                                if (java.awt.Desktop.isDesktopSupported()) {
+                                    java.awt.Desktop.getDesktop().open(folder)
+                                }
+                            }
+                        }) {
+                            Text("Share / Folder")
+                        }
                     } else if (item.streamUrl.isNotBlank()) {
                         OutlinedButton(onClick = { onPlayOffline(item) }) {
                             Text("▶ Play")

@@ -85,8 +85,16 @@ object DesktopOfflineDownloadManager {
     private val indexFile: File
         get() = File(DesktopRepositoryManager.defaultDataDir().apply { mkdirs() }, "downloads_index.json")
 
-    private val downloadsDir: File
-        get() = File(DesktopRepositoryManager.defaultDataDir(), "Downloads").apply { mkdirs() }
+    val downloadsDir: File
+        get() {
+            val userDownloads = File(System.getProperty("user.home"), "Downloads")
+            val dir = if (userDownloads.exists() || userDownloads.mkdirs()) {
+                File(userDownloads, "MicaReel")
+            } else {
+                File(DesktopRepositoryManager.defaultDataDir(), "Downloads")
+            }
+            return dir.apply { mkdirs() }
+        }
 
     private val _downloads = MutableStateFlow(loadIndex())
     val downloads: StateFlow<List<DesktopDownloadItem>> = _downloads.asStateFlow()

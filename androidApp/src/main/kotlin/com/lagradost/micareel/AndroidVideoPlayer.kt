@@ -560,8 +560,16 @@ fun AndroidInbuiltPlayerScreen(
                 )
             }
         }
-        val dataSourceFactory = OkHttpDataSource.Factory(AndroidNetworkConfig.sharedOkHttpClient)
+        val isLocalOfflineFile = activeLink.source.equals("Offline", ignoreCase = true) ||
+            activeLink.url.startsWith("file://", ignoreCase = true) ||
+            activeLink.url.startsWith("content://", ignoreCase = true)
+        val okHttpFactory = OkHttpDataSource.Factory(AndroidNetworkConfig.sharedOkHttpClient)
             .setDefaultRequestProperties(headers)
+        val dataSourceFactory = if (isLocalOfflineFile) {
+            androidx.media3.datasource.DefaultDataSource.Factory(context, okHttpFactory)
+        } else {
+            okHttpFactory
+        }
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(dataSourceFactory)
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
